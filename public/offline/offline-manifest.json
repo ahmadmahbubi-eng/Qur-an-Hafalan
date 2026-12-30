@@ -1,0 +1,29 @@
+{
+  "version": "2.1.0-lite-offline",
+  "generatedAt": "2026-12-30T14:32:56.417Z",
+  "quranFull": {
+    "verses": 6236,
+    "bytes": 1082619,
+    "uncompressedBytes": 3576371,
+    "compressed": true,
+    "sha256": "6d2ad7313761a50c43137e02174e90ce28d4f4ede8dc35a2b0de1637e538b739"
+  },
+  "tafsirJalalainFull": {
+    "verses": 6236,
+    "shards": 30,
+    "bytes": 2634228,
+    "compressed": true,
+    "sha256": "917115a32bca1fff383e3b46038494dc864f88e63723d752bd888a61a770eb89"
+  },
+  "starterAudio": {
+    "reciterId": "alafasy",
+    "surahs": [
+      1,
+      112,
+      113,
+      114
+    ],
+    "files": 22,
+    "bytes": 2054129
+  }
+}

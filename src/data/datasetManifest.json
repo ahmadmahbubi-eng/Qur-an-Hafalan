@@ -1,0 +1,19 @@
+{
+  "datasetVersion": "1.0.0-mushaf-madinah-hafsh",
+  "source": "Quran Foundation API v4 (KFGQPC Uthmani / Mushaf Madinah Hafsh an Ashim)",
+  "translationSource": "Kementerian Agama RI (Resource ID 33)",
+  "verifiedAt": "2026-12-30",
+  "counts": {
+    "surahs": 114,
+    "totalVerses": 6236,
+    "juzs": 30,
+    "pages": 604,
+    "hizbs": 60,
+    "rubHizbs": 240
+  },
+  "checksums": {
+    "surahsSha256": "febc112014ab51e35e9c28f7e1ac6706a00241e9c33eff80b1eb6712e8f9fc6a",
+    "juzsSha256": "9907d9cfbd6bf19f2d7779f52893545210d11cc28a0849f4614440b735789109",
+    "seedVersesSha256": "680351331360a0c5552c95217b736fcbfd8d65d1dbf7a6ba70cd795bef9bdcc1"
+  }
+}

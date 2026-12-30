@@ -1,0 +1,154 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-serif: 'Lora', Georgia, serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --font-quran: 'Amiri Quran', 'Scheherazade New', serif;
+
+    /* Default Eye-Comfort Palette: Mushaf Ivory */
+    --app-bg: #F6F1E5;
+    --app-header-bg: rgba(246, 241, 229, 0.92);
+    --mushaf-bg: #FBF7EC;
+    --mushaf-ink: #1C1915;
+    --mushaf-border: #D8CEB8;
+  }
+
+  /* 7 Customizable Eye-Comfort Reading Palettes */
+  .theme-mushaf {
+    --app-bg: #F6F1E5;
+    --app-header-bg: rgba(246, 241, 229, 0.92);
+    --mushaf-bg: #FBF7EC;
+    --mushaf-ink: #1C1915;
+    --mushaf-border: #D8CEB8;
+  }
+
+  .theme-light {
+    --app-bg: #F4F5F6;
+    --app-header-bg: rgba(244, 245, 246, 0.92);
+    --mushaf-bg: #FFFFFF;
+    --mushaf-ink: #18181B;
+    --mushaf-border: #DCDFE4;
+  }
+
+  .theme-sepia {
+    --app-bg: #ECE0C9;
+    --app-header-bg: rgba(236, 224, 201, 0.94);
+    --mushaf-bg: #F4E9D2;
+    --mushaf-ink: #2B2115;
+    --mushaf-border: #D2BE9B;
+  }
+
+  .theme-sage {
+    --app-bg: #E5EFE8;
+    --app-header-bg: rgba(229, 239, 232, 0.93);
+    --mushaf-bg: #EFF6F1;
+    --mushaf-ink: #14261E;
+    --mushaf-border: #C0D6C8;
+  }
+
+  .theme-slate {
+    --app-bg: #E7ECEF;
+    --app-header-bg: rgba(231, 236, 239, 0.93);
+    --mushaf-bg: #F2F5F7;
+    --mushaf-ink: #1A232A;
+    --mushaf-border: #CBD4DC;
+  }
+
+  .theme-dark {
+    --app-bg: #0D1311;
+    --app-header-bg: rgba(13, 19, 17, 0.92);
+    --mushaf-bg: #111916;
+    --mushaf-ink: #ECE9E1;
+    --mushaf-border: #24332D;
+  }
+
+  .theme-amoled {
+    --app-bg: #050706;
+    --app-header-bg: rgba(5, 7, 6, 0.94);
+    --mushaf-bg: #0B0E0D;
+    --mushaf-ink: #E6E4DD;
+    --mushaf-border: #1E2522;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+    background-color: var(--app-bg);
+  }
+
+  body {
+    overflow-x: hidden;
+    background-color: var(--app-bg);
+    transition: background-color 200ms ease, color 200ms ease;
+  }
+}
+
+/* Authentic Mushaf Uthmani Arabic Rendering */
+.font-quran {
+  font-family: var(--font-quran);
+  direction: rtl;
+  unicode-bidi: isolate;
+  font-feature-settings: "liga" 1, "calt" 1, "mark" 1, "mkmk" 1;
+  text-rendering: optimizeLegibility;
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dynamic Eye-Comfort Theme Surface Helpers */
+.app-shell-bg {
+  background-color: var(--app-bg);
+}
+
+.app-header-bg {
+  background-color: var(--app-header-bg);
+}
+
+.mushaf-canvas {
+  background-color: var(--mushaf-bg);
+  color: var(--mushaf-ink);
+  border-color: var(--mushaf-border);
+}
+
+/* Respect prefers-reduced-motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Smooth offscreen skipping for long surahs (e.g. Al-Baqarah 286 verses) on budget phones */
+.verse-card-cv {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
+
+/* Mode Ringan: disables GPU-heavy backdrop-blur & animations for 60fps on entry-level phones */
+.lite-mode *,
+.lite-mode *::before,
+.lite-mode *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.lite-mode .app-header-bg {
+  background-color: var(--app-bg);
+}
+
+/* Safe area padding for iOS PWA bottom bar */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}

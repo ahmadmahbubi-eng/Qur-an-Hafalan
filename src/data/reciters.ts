@@ -1,0 +1,229 @@
+import type {Reciter, TafsirSource, TranslationSource} from '../types/quran';
+
+/**
+ * All reciters below were HTTP-HEAD verified (200 OK) against EveryAyah CDN.
+ * Only authentic murattal recordings are enabled.
+ */
+export const VERIFIED_RECITERS: Reciter[] = [
+  {
+    id: 'alafasy',
+    name: 'Syaikh Mishary Rashid Alafasy',
+    arabicName: 'مشاري راشد العفاسي',
+    style: 'Murattal',
+    everyAyahFolder: 'Alafasy_128kbps',
+    bitrate: '128 kbps',
+    verifiedSource: 'EveryAyah.com',
+  },
+  {
+    id: 'sudais',
+    name: 'Syaikh Abdurrahman As-Sudais',
+    arabicName: 'عبد الرحمن السديس',
+    style: 'Murattal',
+    everyAyahFolder: 'Abdurrahmaan_As-Sudais_192kbps',
+    bitrate: '192 kbps',
+    verifiedSource: 'EveryAyah.com',
+  },
+  {
+    id: 'shuraym',
+    name: 'Syaikh Saud Asy-Syuraim',
+    arabicName: 'سعود الشريم',
+    style: 'Murattal',
+    everyAyahFolder: 'Saood_ash-Shuraym_128kbps',
+    bitrate: '128 kbps',
+    verifiedSource: 'EveryAyah.com',
+  },
+  {
+    id: 'muaiqly',
+    name: 'Syaikh Maher Al-Muaiqly',
+    arabicName: 'ماهر المعيقلي',
+    style: 'Murattal',
+    everyAyahFolder: 'MaherAlMuaiqly128kbps',
+    bitrate: '128 kbps',
+    verifiedSource: 'EveryAyah.com',
+  },
+  {
+    id: 'abdulbasit',
+    name: 'Syaikh Abdul Basith Abdush Shamad',
+    arabicName: 'عبد الباسط عبد الصمد',
+    style: 'Murattal',
+    everyAyahFolder: 'Abdul_Basit_Murattal_192kbps',
+    bitrate: '192 kbps',
+    verifiedSource: 'EveryAyah.com',
+  },
+  {
+    id: 'husary',
+    name: 'Syaikh Mahmoud Khalil Al-Husary',
+    arabicName: 'محمود خليل الحصري',
+    style: 'Murattal',
+    everyAyahFolder: 'Husary_128kbps',
+    bitrate: '128 kbps',
+    verifiedSource: 'EveryAyah.com',
+  },
+  {
+    id: 'minshawi',
+    name: 'Syaikh Muhammad Siddiq Al-Minshawi',
+    arabicName: 'محمد صديق المنشاوي',
+    style: 'Murattal',
+    everyAyahFolder: 'Minshawy_Murattal_128kbps',
+    bitrate: '128 kbps',
+    verifiedSource: 'EveryAyah.com',
+  },
+  {
+    id: 'basfar',
+    name: 'Syaikh Abdullah Basfar',
+    arabicName: 'عبد الله بصفر',
+    style: 'Murattal',
+    everyAyahFolder: 'Abdullah_Basfar_192kbps',
+    bitrate: '192 kbps',
+    verifiedSource: 'EveryAyah.com',
+  },
+  {
+    id: 'dosari',
+    name: 'Syaikh Yasser Ad-Dosari',
+    arabicName: 'ياسر الدوسري',
+    style: 'Murattal',
+    everyAyahFolder: 'Yasser_Ad-Dussary_128kbps',
+    bitrate: '128 kbps',
+    verifiedSource: 'EveryAyah.com',
+  },
+  {
+    id: 'juhany',
+    name: 'Syaikh Abdullah Al-Juhany',
+    arabicName: 'عبد الله عواد الجهني',
+    style: 'Murattal',
+    everyAyahFolder: 'Abdullaah_3awwaad_Al-Juhaynee_128kbps',
+    bitrate: '128 kbps',
+    verifiedSource: 'EveryAyah.com',
+  },
+  {
+    id: 'ayyub',
+    name: 'Syaikh Muhammad Ayyub',
+    arabicName: 'محمد أيوب',
+    style: 'Murattal',
+    everyAyahFolder: 'Muhammad_Ayyoub_128kbps',
+    bitrate: '128 kbps',
+    verifiedSource: 'EveryAyah.com',
+  },
+  {
+    id: 'hudhaify',
+    name: 'Syaikh Ali Al-Hudhaify',
+    arabicName: 'علي الحذيفي',
+    style: 'Murattal',
+    everyAyahFolder: 'Hudhaify_128kbps',
+    bitrate: '128 kbps',
+    verifiedSource: 'EveryAyah.com',
+  },
+  {
+    id: 'rifai',
+    name: 'Syaikh Hani Ar-Rifai',
+    arabicName: 'هاني الرفاعي',
+    style: 'Murattal',
+    everyAyahFolder: 'Hani_Rifai_192kbps',
+    bitrate: '192 kbps',
+    verifiedSource: 'EveryAyah.com',
+  },
+];
+
+export const VERIFIED_TRANSLATIONS: TranslationSource[] = [
+  {
+    id: 33,
+    name: 'Kementerian Agama RI (Bahasa Indonesia)',
+    language: 'id',
+    author: 'Kementerian Agama Republik Indonesia',
+  },
+  {
+    id: 134,
+    name: 'Kompleks Raja Fahd (Bahasa Indonesia)',
+    language: 'id',
+    author: 'King Fahad Glorious Quran Printing Complex',
+  },
+  {
+    id: 20,
+    name: 'Saheeh International (English)',
+    language: 'en',
+    author: 'Saheeh International',
+  },
+];
+
+export const VERIFIED_TAFSIRS: TafsirSource[] = [
+  {
+    id: 74,
+    name: 'Tafsir Al-Jalalain',
+    arabicName: 'تفسير الجلالين',
+    language: 'ar',
+    author: 'Imam Jalaluddin Al-Mahalli & Imam Jalaluddin As-Suyuthi',
+    sourceProvider: 'spa5k_jalalayn',
+    spa5kArabicSlug: 'ar-tafsir-al-jalalayn',
+    verifiedIdSlug: 'in-tafsir-jalalayn',
+    verifiedIdLabel: 'Tafsir Al-Jalalain Indonesia (Tanzil)',
+    verifiedEnSlug: 'en-al-jalalayn',
+    verifiedEnLabel: 'Tafsir al-Jalalayn English (AlTafsir)',
+  },
+  {
+    id: 16,
+    name: 'Tafsir Al-Muyassar',
+    arabicName: 'التفسير الميسر',
+    language: 'ar',
+    author: 'Kompleks Percetakan Al-Qur\'an Raja Fahd',
+    sourceProvider: 'quran_com',
+  },
+  {
+    id: 91,
+    name: 'Tafsir As-Sa\'di',
+    arabicName: 'تفسير السعدي',
+    language: 'ar',
+    author: 'Syaikh Abdurrahman bin Nashir As-Sa\'di',
+    sourceProvider: 'quran_com',
+    verifiedIdSlug: 'id-tafsir-as-saadi',
+    verifiedIdLabel: 'Tafsir As-Sa\'di Indonesia (QUL)',
+  },
+  {
+    id: 14,
+    name: 'Tafsir Ibnu Katsir (Arab)',
+    arabicName: 'تفسير ابن كثير',
+    language: 'ar',
+    author: 'Imam Ismail bin Umar bin Katsir',
+    sourceProvider: 'quran_com',
+    verifiedEnSlug: 'en-tafisr-ibn-kathir',
+    verifiedEnLabel: 'Tafsir Ibn Kathir Abridged (English)',
+  },
+  {
+    id: 169,
+    name: 'Tafsir Ibn Kathir (Ringkas Inggris)',
+    language: 'en',
+    author: 'Imam Ibnu Katsir (Abridged)',
+    sourceProvider: 'quran_com',
+  },
+  {
+    id: 15,
+    name: 'Tafsir Ath-Thabari',
+    arabicName: 'تفسير الطبري',
+    language: 'ar',
+    author: 'Imam Muhammad bin Jarir Ath-Thabari',
+    sourceProvider: 'quran_com',
+  },
+  {
+    id: 94,
+    name: 'Tafsir Al-Baghawi',
+    arabicName: 'تفسير البغوي',
+    language: 'ar',
+    author: 'Imam Al-Husain bin Mas\'ud Al-Baghawi',
+    sourceProvider: 'quran_com',
+  },
+];
+
+export function getReciterById(id: string): Reciter {
+  return VERIFIED_RECITERS.find((r) => r.id === id) || VERIFIED_RECITERS[0];
+}
+
+export function buildVerseAudioUrl(reciter: Reciter, surahId: number, verseNumber: number): string {
+  const s = String(surahId).padStart(3, '0');
+  const v = String(verseNumber).padStart(3, '0');
+  return `https://everyayah.com/data/${reciter.everyAyahFolder}/${s}${v}.mp3`;
+}
+
+export function buildWordAudioUrl(audioPath: string | null): string | null {
+  if (!audioPath) return null;
+  if (audioPath.startsWith('http')) return audioPath;
+  return `https://audio.qurancdn.com/${audioPath}`;
+}
