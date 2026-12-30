@@ -41,11 +41,12 @@ export function normalizeArabicForMatching(input: string): string {
     // Remove Quranic annotation signs, tashkeel, harakat, tatweel, dagger alef, waqaf signs
     .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640\u08D3-\u08FF]/g, '')
     // Normalize alef variants (including alef wasla \u0671) to bare alef
-    .replace(/[\u0622\u0623\u0625\u0671]/g, 'ا')
-    // Normalize alef maqsura to ya
-    .replace(/ى/g, 'ي')
-    // Normalize ta marbuta to ha for phonetic matching tolerance
-    .replace(/ة/g, 'ه')
+    .replace(/[\u0622\u0623\u0625\u0671\u0672\u0673]/g, 'ا')
+    // Normalize Farsi/Urdu/IndoPak Arabic variants emitted by ASR models to Standard Arabic
+    .replace(/[\u06CC\u06D2\u06D3\u0649]/g, 'ي')
+    .replace(/[\u06C1\u06C2\u06C3\u06BE\u0629]/g, 'ه')
+    .replace(/[\u06A9\u06AA]/g, 'ك')
+    .replace(/\u06BA/g, 'ن')
     // Remove non-Arabic punctuation and digits
     .replace(/[^\u0621-\u064A\s]/g, ' ')
     .replace(/\s+/g, ' ')

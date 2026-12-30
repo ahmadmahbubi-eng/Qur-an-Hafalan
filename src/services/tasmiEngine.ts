@@ -2,6 +2,7 @@ import {normalizeArabicForMatching} from './quranApi';
 import type {QuranWord} from '../types/quran';
 
 export type WordOverlayStatus = 'pending' | 'current' | 'matched' | 'uncertain' | 'mismatch';
+export type TasmiEngineMode = 'universal' | 'web_speech';
 
 export interface MadReferenceInfo {
   label: string;
@@ -57,28 +58,45 @@ export interface TasmiProviderCapabilities {
   externalTransmissionNote: string;
 }
 
-export interface TasmiASRProvider {
-  getCapabilities(): TasmiProviderCapabilities;
-  start(
-    onTranscript: (
-      finalDelta: string,
-      interimText: string,
-      confidence: number,
-    ) => void,
-    onError: (message: string) => void,
-    onEnd: () => void,
-  ): void;
-  stop(): void;
+export function isMobileDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod|Mobile|Tablet|Silk/i.test(navigator.userAgent);
+}
+
+export function isAndroidDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android/i.test(navigator.userAgent);
+}
+
+export function isMediaRecorderSupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia) &&
+    typeof MediaRecorder !== 'undefined'
+  );
+}
+
+export function isWebSpeechSupported(): boolean {
+  return Boolean(getSpeechRecognitionCtor());
+}
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+  confidence: number;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  length: number;
+  [index: number]: SpeechRecognitionAlternativeLike;
 }
 
 interface SpeechRecognitionEventLike {
   resultIndex: number;
   results: {
     length: number;
-    [index: number]: {
-      isFinal: boolean;
-      0: {transcript: string; confidence: number};
-    };
+    [index: number]: SpeechRecognitionResultLike;
   };
 }
 
@@ -90,8 +108,13 @@ interface SpeechRecognitionLike {
   onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
   onerror: ((ev: {error: string}) => void) | null;
   onend: (() => void) | null;
+  onaudiostart: (() => void) | null;
+  onsoundstart: (() => void) | null;
+  onspeechstart: (() => void) | null;
+  onspeechend: (() => void) | null;
   start: () => void;
   stop: () => void;
+  abort: () => void;
 }
 
 function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
@@ -104,20 +127,28 @@ function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
 }
 
 /**
- * Modular baseline ASR provider using Browser Web Speech API (Arabic).
- * Explicitly declares its boundaries: supports baseline word-sequence recognition ONLY,
- * NOT harakat, makhraj, or acoustic mad/tajwid verification.
- * Auto-restarts seamlessly on natural browser silence timeouts until stop() is called.
+ * Mobile-Safe Browser Web Speech Provider (Arabic).
+ * Fixes all major Android & iOS pitfalls:
+ * 1) Never holds a conflicting getUserMedia stream simultaneously on mobile
+ * 2) Starts synchronously inside user tap gesture (required on iOS Safari)
+ * 3) Sets continuous=false on Android Chrome to avoid duplicated cumulative chunks
+ * 4) Uses debounced restart (260ms) with crash-loop guard
+ * 5) Evaluates up to 3 Arabic alternatives & treats Android confidence=0 cleanly as 0.85
  */
-export class BrowserArabicSpeechProvider implements TasmiASRProvider {
+export class BrowserArabicSpeechProvider {
   private recognition: SpeechRecognitionLike | null = null;
   private shouldStayActive = false;
+  private restartTimer: number | null = null;
+  private rapidEndCount = 0;
+  private lastLaunchAt = 0;
+  private lastFinalCommitted = '';
+  private currentLang: 'ar-SA' | 'ar' = 'ar-SA';
 
   getCapabilities(): TasmiProviderCapabilities {
     const supported = Boolean(getSpeechRecognitionCtor());
     return {
       id: 'browser-arabic-web-speech',
-      name: 'Web Speech API (Bahasa Arab — Baseline Urutan Kata)',
+      name: 'Web Speech API (Bahasa Arab · Real-Time)',
       isAvailable: supported,
       runsOffline: false,
       supportsWordSequence: supported,
@@ -126,77 +157,171 @@ export class BrowserArabicSpeechProvider implements TasmiASRProvider {
       supportsMakhraj: false,
       supportsTajwid: false,
       externalTransmissionNote:
-        "Browser dapat mengirim potongan suara ke layanan pengenalan suara bawaan browser saat mikrofon aktif. Rekaman audio tidak disimpan secara permanen oleh QUR'AN HAFALAN PARA SAHABAT.",
+        "Potongan suara dikirim sementara untuk dikenali menjadi teks Arab dan tidak disimpan secara permanen oleh QUR'AN HAFALAN PARA SAHABAT.",
     };
   }
 
-  start(
-    onTranscript: (finalDelta: string, interimText: string, confidence: number) => void,
-    onError: (message: string) => void,
-    onEnd: () => void,
-  ): void {
+  start(callbacks: {
+    onTranscript: (
+      finalAlternatives: string[],
+      interimText: string,
+      confidence: number,
+    ) => void;
+    onActivity?: (level: number, isSpeaking: boolean) => void;
+    onError: (message: string, suggestUniversalFallback?: boolean) => void;
+    onEnd: () => void;
+  }): void {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
-      onError(
-        'Browser ini belum mendukung Web Speech API bahasa Arab. Gunakan Chrome/Edge terbaru atau hubungkan provider Quran-ASR server pada Phase 3 produksi.',
+      callbacks.onError(
+        'Browser HP ini belum mendukung Web Speech API bahasa Arab. Gunakan Mode Rekam Universal (Semua HP) yang lebih akurat.',
+        true,
       );
       return;
     }
 
+    this.stop();
     this.shouldStayActive = true;
+    this.rapidEndCount = 0;
+    this.lastFinalCommitted = '';
+    this.currentLang = 'ar-SA';
+    const isAndroid = isAndroidDevice();
 
     const launch = () => {
+      if (!this.shouldStayActive) return;
       const rec = new Ctor();
-      rec.lang = 'ar-SA';
-      rec.continuous = true;
+      rec.lang = this.currentLang;
+      // Android Chrome has a known duplicate-transcript bug with continuous=true
+      rec.continuous = !isAndroid;
       rec.interimResults = true;
-      rec.maxAlternatives = 1;
+      rec.maxAlternatives = 3;
+
+      this.lastLaunchAt = Date.now();
+
+      rec.onaudiostart = () => {
+        callbacks.onActivity?.(28, false);
+      };
+      rec.onsoundstart = () => {
+        callbacks.onActivity?.(52, true);
+      };
+      rec.onspeechstart = () => {
+        callbacks.onActivity?.(78, true);
+      };
+      rec.onspeechend = () => {
+        callbacks.onActivity?.(22, false);
+      };
 
       rec.onresult = (event) => {
-        let finalDelta = '';
+        this.rapidEndCount = 0;
+        const finalAlts: string[] = [];
         let interim = '';
         let confidence = 0.85;
+
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const res = event.results[i];
-          const alt = res[0];
-          if (alt.confidence && alt.confidence > 0) {
-            confidence = alt.confidence;
+          const primary = res[0];
+          if (!primary) continue;
+          // Android Chrome frequently returns confidence === 0 even for accurate Arabic speech
+          if (typeof primary.confidence === 'number' && primary.confidence > 0.05) {
+            confidence = primary.confidence;
           }
+
           if (res.isFinal) {
-            finalDelta = `${finalDelta} ${alt.transcript}`.trim();
+            const cleanedPrimary = primary.transcript.trim();
+            if (!cleanedPrimary) continue;
+            // Guard against Android Chrome emitting identical duplicate final chunk back-to-back
+            if (isAndroid && cleanedPrimary === this.lastFinalCommitted) {
+              continue;
+            }
+            this.lastFinalCommitted = cleanedPrimary;
+            const altCount = Math.min(3, res.length || 1);
+            for (let a = 0; a < altCount; a++) {
+              const txt = res[a]?.transcript?.trim();
+              if (txt && !finalAlts.includes(txt)) {
+                finalAlts.push(txt);
+              }
+            }
           } else {
-            interim = `${interim} ${alt.transcript}`.trim();
+            interim = `${interim} ${primary.transcript}`.trim();
           }
         }
-        onTranscript(finalDelta, interim, confidence);
+
+        if (finalAlts.length > 0 || interim) {
+          callbacks.onActivity?.(84, true);
+          callbacks.onTranscript(finalAlts, interim, confidence);
+        }
       };
 
       rec.onerror = (event) => {
         if (event.error === 'no-speech' || event.error === 'aborted') {
           return;
         }
+        if (event.error === 'language-not-supported' && this.currentLang === 'ar-SA') {
+          this.currentLang = 'ar';
+          return;
+        }
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
           this.shouldStayActive = false;
-          onError('Izin mikrofon ditolak. Aktifkan izin mikrofon di pengaturan browser untuk memulai Tasmi\'.');
+          callbacks.onError(
+            'Izin mikrofon ditolak atau layanan suara browser tidak aktif. Pastikan izin mikrofon diizinkan, atau gunakan Mode Rekam Universal (Semua HP).',
+            true,
+          );
+        } else if (event.error === 'audio-capture') {
+          this.shouldStayActive = false;
+          callbacks.onError(
+            'Mikrofon HP sedang dipakai aplikasi lain atau tidak terdeteksi. Tutup aplikasi perekam lain atau coba Mode Rekam Universal.',
+            true,
+          );
         } else if (event.error === 'network') {
           this.shouldStayActive = false;
-          onError('Koneksi jaringan dibutuhkan untuk pengenalan suara ini. Cek koneksi internet Anda.');
+          callbacks.onError(
+            'Pengenalan suara membutuhkan koneksi internet. Periksa jaringan Anda lalu coba lagi.',
+            false,
+          );
         } else {
-          onError(`Kendala pengenalan suara: ${event.error}`);
+          this.shouldStayActive = false;
+          callbacks.onError(
+            `Pengenalan suara browser mengalami kendala (${event.error}). Beralihlah ke Mode Rekam Universal agar lancar di HP ini.`,
+            true,
+          );
         }
       };
 
       rec.onend = () => {
-        if (this.shouldStayActive) {
-          try {
-            launch();
-          } catch {
+        callbacks.onActivity?.(0, false);
+        if (!this.shouldStayActive) {
+          callbacks.onEnd();
+          return;
+        }
+
+        const elapsed = Date.now() - this.lastLaunchAt;
+        if (elapsed < 700) {
+          this.rapidEndCount += 1;
+          if (this.rapidEndCount >= 3) {
             this.shouldStayActive = false;
-            onEnd();
+            callbacks.onError(
+              'Web Speech di browser HP ini langsung terputus otomatis. Gunakan Mode Rekam Universal (Semua HP) yang dirancang khusus untuk Android & iOS.',
+              true,
+            );
+            callbacks.onEnd();
+            return;
           }
         } else {
-          onEnd();
+          this.rapidEndCount = 0;
         }
+
+        // Safe 260ms cooldown before restarting so mobile OS audio session resets cleanly
+        this.restartTimer = window.setTimeout(() => {
+          this.restartTimer = null;
+          if (this.shouldStayActive) {
+            try {
+              launch();
+            } catch {
+              this.shouldStayActive = false;
+              callbacks.onEnd();
+            }
+          }
+        }, 260);
       };
 
       this.recognition = rec;
@@ -204,7 +329,11 @@ export class BrowserArabicSpeechProvider implements TasmiASRProvider {
         rec.start();
       } catch {
         this.shouldStayActive = false;
-        onError('Gagal memulai sesi pengenalan suara. Silakan coba lagi.');
+        callbacks.onError(
+          'Gagal membuka pengenalan suara browser. Coba Mode Rekam Universal (Semua HP).',
+          true,
+        );
+        callbacks.onEnd();
       }
     };
 
@@ -213,50 +342,150 @@ export class BrowserArabicSpeechProvider implements TasmiASRProvider {
 
   stop(): void {
     this.shouldStayActive = false;
+    if (this.restartTimer !== null) {
+      window.clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
     if (this.recognition) {
-      try {
-        this.recognition.stop();
-      } catch {
-        // Ignore already-stopped state
-      }
+      const rec = this.recognition;
       this.recognition = null;
+      rec.onend = null;
+      rec.onerror = null;
+      rec.onresult = null;
+      try {
+        rec.stop();
+      } catch {
+        try {
+          rec.abort();
+        } catch {
+          // ignore
+        }
+      }
     }
   }
 }
 
+function pickSupportedRecorderMime(): string {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return '';
+  }
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/aac',
+    'audio/ogg;codecs=opus',
+  ];
+  for (const mime of candidates) {
+    if (MediaRecorder.isTypeSupported(mime)) {
+      return mime;
+    }
+  }
+  return '';
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 /**
- * Real MediaDevices + Web Audio API RMS Voice Activity Detector (VAD).
+ * Universal Mobile Audio Tasmi' Provider (Android Chrome, iOS Safari/PWA, Samsung Internet, Firefox, Desktop).
+ * Uses ONE single getUserMedia MediaStream shared between MediaRecorder and WebAudio VAD (zero mic lock conflict!).
+ * Automatically sends spoken audio chunks on natural pauses (~1.5s silence after speech) OR when user taps "Periksa Sekarang".
  */
-export class VoiceActivityMonitor {
+export class UniversalAudioTasmiProvider {
   private stream: MediaStream | null = null;
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private rafId: number | null = null;
+  private recorder: MediaRecorder | null = null;
+  private chunks: Blob[] = [];
+  private mimeType = 'audio/webm';
+  private active = false;
+  private rotating = false;
+  private speechDetectedInSegment = false;
+  private segmentStartedAt = 0;
   private lastSpeechAt = 0;
+  private lastRmsHighAt = 0;
+  private inFlightCount = 0;
+  private callbacks: {
+    onTranscript: (transcript: string, confidence: number) => void;
+    onLevel: (level: number, isSpeaking: boolean, silentSeconds: number) => void;
+    onProcessingChange: (processing: boolean) => void;
+    onError: (message: string) => void;
+  } | null = null;
 
-  async start(
-    onLevel: (rms: number, isSpeaking: boolean, silentSeconds: number) => void,
-  ): Promise<void> {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error('Perangkat atau browser ini tidak mendukung akses mikrofon (MediaDevices API).');
+  async start(callbacks: {
+    onTranscript: (transcript: string, confidence: number) => void;
+    onLevel: (level: number, isSpeaking: boolean, silentSeconds: number) => void;
+    onProcessingChange: (processing: boolean) => void;
+    onError: (message: string) => void;
+  }): Promise<void> {
+    if (!isMediaRecorderSupported()) {
+      throw new Error(
+        'Browser ini belum mendukung perekaman mikrofon (MediaRecorder). Pastikan menggunakan HTTPS dan browser modern.',
+      );
     }
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
-    });
+
+    this.callbacks = callbacks;
+    this.active = true;
+    this.inFlightCount = 0;
+
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch (err) {
+      this.active = false;
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        throw new Error(
+          'Izin mikrofon ditolak. Ketuk ikon gembok di bilah alamat browser HP Anda, izinkan Mikrofon, lalu coba lagi.',
+        );
+      }
+      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        throw new Error('Mikrofon tidak ditemukan pada perangkat ini.');
+      }
+      throw new Error('Gagal mengakses mikrofon HP. Pastikan tidak ada aplikasi lain yang sedang merekam.');
+    }
+
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
     this.ctx = new AudioCtx();
+    if (this.ctx.state === 'suspended') {
+      try {
+        await this.ctx.resume();
+      } catch {
+        // ignore
+      }
+    }
+
     const source = this.ctx.createMediaStreamSource(this.stream);
     this.analyser = this.ctx.createAnalyser();
     this.analyser.fftSize = 512;
     source.connect(this.analyser);
 
+    this.mimeType = pickSupportedRecorderMime();
+    this.startNewSegmentRecorder();
+
     const data = new Uint8Array(this.analyser.fftSize);
     this.lastSpeechAt = Date.now();
+    this.lastRmsHighAt = 0;
 
     const tick = () => {
-      if (!this.analyser) return;
+      if (!this.active || !this.analyser) return;
       this.analyser.getByteTimeDomainData(data);
       let sum = 0;
       for (let i = 0; i < data.length; i++) {
@@ -264,22 +493,193 @@ export class VoiceActivityMonitor {
         sum += v * v;
       }
       const rms = Math.sqrt(sum / data.length);
-      const isSpeaking = rms > 0.025;
+      const level = Math.min(100, Math.round(rms * 420));
+      const isSpeaking = rms > 0.022;
+      const now = Date.now();
+
       if (isSpeaking) {
-        this.lastSpeechAt = Date.now();
+        this.lastSpeechAt = now;
+        this.lastRmsHighAt = now;
+        this.speechDetectedInSegment = true;
       }
-      const silentSeconds = Math.floor((Date.now() - this.lastSpeechAt) / 1000);
-      onLevel(rms, isSpeaking, silentSeconds);
+
+      const silentMs = now - this.lastSpeechAt;
+      const segmentMs = now - this.segmentStartedAt;
+      const silentSec = Math.floor(silentMs / 1000);
+      this.callbacks?.onLevel(level, isSpeaking, silentSec);
+
+      // Hands-free auto-send when reciter pauses naturally after speaking (~1.5s pause) OR hits 12s cap
+      const shouldAutoFlush =
+        !this.rotating &&
+        this.speechDetectedInSegment &&
+        ((silentMs >= 1500 && now - this.lastRmsHighAt >= 1400 && segmentMs >= 1400) ||
+          segmentMs >= 12000);
+
+      if (shouldAutoFlush) {
+        void this.rotateAndTranscribeSegment(true);
+      }
+
       this.rafId = window.requestAnimationFrame(tick);
     };
+
     this.rafId = window.requestAnimationFrame(tick);
   }
 
-  stop(): void {
+  private startNewSegmentRecorder(): void {
+    if (!this.stream || !this.active) return;
+    this.chunks = [];
+    this.speechDetectedInSegment = false;
+    this.segmentStartedAt = Date.now();
+
+    const options: MediaRecorderOptions = this.mimeType
+      ? {mimeType: this.mimeType, audioBitsPerSecond: 32000}
+      : {};
+
+    let rec: MediaRecorder;
+    try {
+      rec = new MediaRecorder(this.stream, options);
+    } catch {
+      rec = new MediaRecorder(this.stream);
+    }
+
+    rec.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        this.chunks.push(ev.data);
+      }
+    };
+
+    this.recorder = rec;
+    rec.start();
+  }
+
+  private async transcribeBlob(blob: Blob): Promise<void> {
+    if (blob.size < 1800) return; // Skip tiny silent clips
+    this.inFlightCount += 1;
+    this.callbacks?.onProcessingChange(true);
+
+    try {
+      const audioBase64 = await blobToBase64(blob);
+      const mimeType = (blob.type || this.mimeType || 'audio/webm').split(';')[0].trim();
+
+      const res = await fetch('/api/tasmi/transcribe', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({audioBase64, mimeType}),
+      });
+
+      const payload = (await res.json().catch(() => ({}))) as {
+        transcript?: string;
+        confidence?: number;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        this.callbacks?.onError(
+          payload.error || 'Gagal mengenali rekaman suara. Periksa koneksi internet Anda.',
+        );
+        return;
+      }
+
+      const transcript = (payload.transcript || '').trim();
+      if (transcript) {
+        this.callbacks?.onTranscript(transcript, payload.confidence || 0.9);
+      }
+    } catch {
+      this.callbacks?.onError(
+        'Koneksi ke layanan pengenalan suara terputus. Periksa jaringan internet HP Anda lalu coba lagi.',
+      );
+    } finally {
+      this.inFlightCount = Math.max(0, this.inFlightCount - 1);
+      this.callbacks?.onProcessingChange(this.inFlightCount > 0);
+    }
+  }
+
+  private async rotateAndTranscribeSegment(restartAfter: boolean): Promise<void> {
+    const rec = this.recorder;
+    if (!rec || rec.state === 'inactive' || this.rotating) {
+      if (restartAfter && this.active && (!rec || rec.state === 'inactive')) {
+        this.startNewSegmentRecorder();
+      }
+      return;
+    }
+
+    this.rotating = true;
+    const hadSpeech = this.speechDetectedInSegment;
+
+    const finishedBlob = await new Promise<Blob | null>((resolve) => {
+      const collected = this.chunks;
+      rec.onstop = () => {
+        if (collected.length === 0) {
+          resolve(null);
+          return;
+        }
+        resolve(new Blob(collected, {type: rec.mimeType || this.mimeType || 'audio/webm'}));
+      };
+      try {
+        rec.stop();
+      } catch {
+        resolve(null);
+      }
+    });
+
+    this.recorder = null;
+    this.rotating = false;
+
+    if (restartAfter && this.active) {
+      this.startNewSegmentRecorder();
+    }
+
+    if (finishedBlob && (hadSpeech || !restartAfter)) {
+      await this.transcribeBlob(finishedBlob);
+    }
+  }
+
+  /** Manually forces immediate evaluation of what the user just recited */
+  async flushNow(): Promise<void> {
+    if (!this.active) return;
+    this.speechDetectedInSegment = true;
+    await this.rotateAndTranscribeSegment(true);
+  }
+
+  /** Stops recording, flushes any remaining spoken words, and releases the phone mic cleanly */
+  async stopAndFlush(): Promise<void> {
+    this.active = false;
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+
+    await this.rotateAndTranscribeSegment(false);
+
+    if (this.stream) {
+      for (const t of this.stream.getTracks()) {
+        t.stop();
+      }
+      this.stream = null;
+    }
+    if (this.ctx) {
+      void this.ctx.close();
+      this.ctx = null;
+    }
+    this.analyser = null;
+    this.callbacks?.onLevel(0, false, 0);
+  }
+
+  abort(): void {
+    this.active = false;
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.recorder && this.recorder.state !== 'inactive') {
+      try {
+        this.recorder.onstop = null;
+        this.recorder.stop();
+      } catch {
+        // ignore
+      }
+    }
+    this.recorder = null;
     if (this.stream) {
       for (const t of this.stream.getTracks()) {
         t.stop();
@@ -299,7 +699,6 @@ export class VoiceActivityMonitor {
  * Reads ONLY verified Rasm Utsmani Unicode marks — never guesses acoustically.
  */
 export function detectVerifiedUthmaniMad(uthmaniText: string): MadReferenceInfo | null {
-  // U+0653 (Maddah wave ٓ): Mad Lazim (6 hrk) if followed by letter + Shaddah (U+0651), else Mad Far'i (4-5 hrk)
   if (uthmaniText.includes('\u0653')) {
     const hasShaddahAfterMaddah = /\u0653[^\u0621-\u064A]*[\u0621-\u064A]\u0651/.test(uthmaniText);
     if (hasShaddahAfterMaddah) {
@@ -315,7 +714,6 @@ export function detectVerifiedUthmaniMad(uthmaniText: string): MadReferenceInfo 
       kind: 'fari',
     };
   }
-  // U+0670 (Dagger Alef / Alif Khanjariyah ٰ): Mad Thabi'i 2 harakat (e.g. مَـٰلِكِ, صِرَٰطَ, ٱلْعَـٰلَمِينَ)
   if (uthmaniText.includes('\u0670')) {
     return {
       label: 'Mad Alif Khanjariyah',
@@ -368,6 +766,43 @@ export function bestArabicWordSimilarity(spokenNormToken: string, uthmaniWord: s
   return best;
 }
 
+/**
+ * Picks the best matching transcript alternative from Web Speech's maxAlternatives list
+ * by scoring against the upcoming window of expected Qur'an words.
+ */
+export function pickBestSpokenAlternative(
+  state: TasmiSessionState,
+  alternatives: string[],
+): string {
+  if (alternatives.length <= 1) return alternatives[0] || '';
+  const windowWords = state.words.slice(
+    Math.max(0, state.cursorIndex - 3),
+    Math.min(state.words.length, state.cursorIndex + 10),
+  );
+  if (windowWords.length === 0) return alternatives[0];
+
+  let bestAlt = alternatives[0];
+  let bestScore = -1;
+
+  for (const alt of alternatives) {
+    const toks = normalizeArabicForMatching(alt).split(' ').filter(Boolean);
+    let score = 0;
+    for (const t of toks) {
+      let maxSim = 0;
+      for (const w of windowWords) {
+        const s = bestArabicWordSimilarity(t, w.word.text_uthmani);
+        if (s > maxSim) maxSim = s;
+      }
+      if (maxSim >= 0.72) score += maxSim;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestAlt = alt;
+    }
+  }
+  return bestAlt;
+}
+
 export function createInitialTasmiState(
   verses: Array<{verse_key: string; verse_number: number; words: QuranWord[]}>,
 ): TasmiSessionState {
@@ -396,10 +831,6 @@ export function createInitialTasmiState(
   };
 }
 
-/**
- * Moves the active cursor to any word index (e.g. clicking a red/yellow word to re-recite it)
- * while preserving all already-green matched words intact.
- */
 export function moveTasmiCursor(state: TasmiSessionState, targetIndex: number): TasmiSessionState {
   if (state.words.length === 0) return state;
   const clamped = Math.max(0, Math.min(state.words.length - 1, targetIndex));
@@ -409,9 +840,6 @@ export function moveTasmiCursor(state: TasmiSessionState, targetIndex: number): 
   };
 }
 
-/**
- * Resets a specific verse's error/uncertain words so the user can smoothly re-recite that verse from its first word.
- */
 export function retryTasmiVerse(state: TasmiSessionState, verseKey: string): TasmiSessionState {
   const firstIdx = state.words.findIndex((w) => w.verseKey === verseKey);
   if (firstIdx < 0) return state;
@@ -427,14 +855,6 @@ export function retryTasmiVerse(state: TasmiSessionState, verseKey: string): Tas
   };
 }
 
-/**
- * Incrementally processes newly spoken Arabic tokens against the current TasmiSessionState.
- * Supports:
- * 1) Fixing red/yellow words at the manually positioned cursor (automatically turning them green!)
- * 2) Automatic look-back self-correction when the reciter naturally repeats a recent red/yellow word
- * 3) Never downgrading already-green words on pauses or repetitions
- * 4) Detecting skipped, substituted, extra, and repeated words
- */
 export function applySpokenTokensToSession(
   prev: TasmiSessionState,
   spokenText: string,
@@ -456,12 +876,13 @@ export function applySpokenTokensToSession(
   let repeatedWordsCount = prev.repeatedWordsCount;
   let correctedCount = prev.correctedCount;
 
+  const safeConfidence = asrConfidence > 0.05 ? asrConfidence : 0.85;
+
   const markMatched = (idx: number, sim: number, tok: string) => {
     const prevStatus = words[idx].status;
     const wasError = prevStatus === 'mismatch' || prevStatus === 'uncertain';
-    const combinedConf = Math.min(1, sim * Math.max(0.75, asrConfidence || 0.85));
-    // When fixing a red/yellow word or high similarity, turn directly GREEN
-    words[idx].status = combinedConf >= 0.62 || sim >= 0.78 ? 'matched' : 'uncertain';
+    const combinedConf = Math.min(1, sim * Math.max(0.75, safeConfidence));
+    words[idx].status = combinedConf >= 0.6 || sim >= 0.74 ? 'matched' : 'uncertain';
     words[idx].confidence = combinedConf;
     words[idx].spokenMatch = tok;
     if (wasError && words[idx].status === 'matched') {
@@ -473,17 +894,17 @@ export function applySpokenTokensToSession(
   for (let sIdx = 0; sIdx < spokenTokens.length; sIdx++) {
     const tok = spokenTokens[sIdx];
 
-    // 1. Check direct match at current cursor (including retrying a red/yellow word!)
+    // 1. Direct match at current cursor (including retrying a red/yellow word!)
     if (cursor < words.length) {
       const simAtCursor = bestArabicWordSimilarity(tok, words[cursor].word.text_uthmani);
-      if (simAtCursor >= 0.72) {
+      if (simAtCursor >= 0.68) {
         markMatched(cursor, simAtCursor, tok);
         cursor = Math.min(words.length, cursor + 1);
         continue;
       }
     }
 
-    // 2. Natural Repeat-to-Fix: check up to 8 previous words for any RED or YELLOW word matching this token!
+    // 2. Natural Repeat-to-Fix: check up to 8 previous words for any RED or YELLOW word matching this token
     let fixedEarlierIdx = -1;
     let bestEarlierSim = 0;
     const backStart = Math.max(0, Math.min(cursor, words.length) - 8);
@@ -491,7 +912,7 @@ export function applySpokenTokensToSession(
     for (let bi = backEnd - 1; bi >= backStart; bi--) {
       if (words[bi].status === 'mismatch' || words[bi].status === 'uncertain') {
         const sim = bestArabicWordSimilarity(tok, words[bi].word.text_uthmani);
-        if (sim >= 0.76 && sim > bestEarlierSim) {
+        if (sim >= 0.72 && sim > bestEarlierSim) {
           bestEarlierSim = sim;
           fixedEarlierIdx = bi;
         }
@@ -499,13 +920,12 @@ export function applySpokenTokensToSession(
     }
     if (fixedEarlierIdx >= 0) {
       markMatched(fixedEarlierIdx, bestEarlierSim, tok);
-      // Move cursor right after the fixed word so continuing the phrase fixes subsequent red words too!
       cursor = Math.min(words.length, fixedEarlierIdx + 1);
       continue;
     }
 
-    // 3. Check benign repetition of an already-matched recent word (ibtida' / self-check)
-    if (cursor > 0 && bestArabicWordSimilarity(tok, words[cursor - 1].word.text_uthmani) >= 0.76) {
+    // 3. Benign repetition of an already-matched recent word
+    if (cursor > 0 && bestArabicWordSimilarity(tok, words[cursor - 1].word.text_uthmani) >= 0.74) {
       if (!isInterim) repeatedWordsCount += 1;
       continue;
     }
@@ -524,8 +944,7 @@ export function applySpokenTokensToSession(
       }
     }
 
-    if (bestAheadSim >= 0.76 && bestOffset > 0) {
-      // Only mark pending words as mismatch (never overwrite already-green words)
+    if (bestAheadSim >= 0.74 && bestOffset > 0) {
       for (let skip = 0; skip < bestOffset; skip++) {
         if (words[cursor + skip].status === 'pending') {
           words[cursor + skip].status = 'mismatch';
@@ -538,28 +957,24 @@ export function applySpokenTokensToSession(
       continue;
     }
 
-    // For interim (in-progress) speech, do not prematurely stamp red errors; wait for final token!
     if (isInterim) continue;
 
     // 5. Handle uncertain or mismatch on final token
     const simHere = bestArabicWordSimilarity(tok, words[cursor].word.text_uthmani);
     const currentStatus = words[cursor].status;
 
-    if (simHere >= 0.5 && currentStatus === 'pending') {
+    if (simHere >= 0.48 && currentStatus === 'pending') {
       words[cursor].status = 'uncertain';
       words[cursor].confidence = simHere * 0.75;
       words[cursor].spokenMatch = tok;
       cursor = Math.min(words.length, cursor + 1);
     } else if (currentStatus === 'mismatch' || currentStatus === 'uncertain') {
-      // User is actively retrying a red/yellow word — keep cursor here until they fix it or move on
       extraWordsCount += 1;
     } else if (currentStatus === 'matched') {
-      // Already green — advance cursor without corrupting green word
       cursor = Math.min(words.length, cursor + 1);
     } else {
-      // Check if next spoken token matches current word (meaning current token was an extra word)
       const nextTok = spokenTokens[sIdx + 1];
-      if (nextTok && bestArabicWordSimilarity(nextTok, words[cursor].word.text_uthmani) >= 0.74) {
+      if (nextTok && bestArabicWordSimilarity(nextTok, words[cursor].word.text_uthmani) >= 0.72) {
         extraWordsCount += 1;
       } else {
         words[cursor].status = 'mismatch';
@@ -577,7 +992,7 @@ export function applySpokenTokensToSession(
     extraWordsCount,
     repeatedWordsCount,
     correctedCount,
-    lowConfidenceNotice: spokenTokens.length > 0 && asrConfidence < 0.55,
+    lowConfidenceNotice: spokenTokens.length > 0 && safeConfidence < 0.55,
   };
 }
 
@@ -614,9 +1029,6 @@ export function buildTasmiReport(
   };
 }
 
-/**
- * Convenience pure alignment helper kept for batch verification & unit tests.
- */
 export function alignSpokenToQuranWords(
   targetWords: QuranWord[],
   spokenText: string,

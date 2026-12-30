@@ -12,8 +12,11 @@ import {
   Play,
   RotateCcw,
   Save,
+  Send,
   ShieldAlert,
+  Smartphone,
   Volume2,
+  Zap,
 } from 'lucide-react';
 import {toArabicIndicDigits} from '../data/i18n';
 import {CURATED_MUTASYABIHAT} from '../data/mutasyabihat';
@@ -30,11 +33,16 @@ import {
   BrowserArabicSpeechProvider,
   buildTasmiReport,
   createInitialTasmiState,
+  isMediaRecorderSupported,
+  isMobileDevice,
+  isWebSpeechSupported,
   moveTasmiCursor,
+  pickBestSpokenAlternative,
   retryTasmiVerse,
   type TasmiAlignmentReport,
+  type TasmiEngineMode,
   type TasmiSessionState,
-  VoiceActivityMonitor,
+  UniversalAudioTasmiProvider,
 } from '../services/tasmiEngine';
 import type {QuranWord, UserPreferences, Verse} from '../types/quran';
 
@@ -117,7 +125,14 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
   const [mutaLoading, setMutaLoading] = useState(false);
   const [mutaQuizChoice, setMutaQuizChoice] = useState<string | null>(null);
 
-  // Tasmi' States (Real Mic + VAD + Stateful Self-Correcting Cursor Engine)
+  // Tasmi' States (Dual-Engine: Universal Mobile Audio + Conflict-Free Web Speech)
+  const webSpeechSupported = useMemo(() => isWebSpeechSupported(), []);
+  const mediaRecorderSupported = useMemo(() => isMediaRecorderSupported(), []);
+  const isMobile = useMemo(() => isMobileDevice(), []);
+
+  const [tasmiEngineMode, setTasmiEngineMode] = useState<TasmiEngineMode>(() =>
+    isMediaRecorderSupported() ? 'universal' : 'web_speech',
+  );
   const [tasmiSurahId, setTasmiSurahId] = useState<number>(initialTasmiRange?.surahId || 1);
   const [tasmiStart, setTasmiStart] = useState<number>(initialTasmiRange?.startVerse || 1);
   const [tasmiEnd, setTasmiEnd] = useState<number>(initialTasmiRange?.endVerse || 7);
@@ -127,10 +142,13 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
   const [showMadGuide, setShowMadGuide] = useState(true);
   const [tasmiState, setTasmiState] = useState<TasmiSessionState>(() => createInitialTasmiState([]));
   const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
+  const [isStoppingSession, setIsStoppingSession] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [silentSeconds, setSilentSeconds] = useState(0);
   const [lastSpokenPreview, setLastSpokenPreview] = useState('');
   const [tasmiError, setTasmiError] = useState<string | null>(null);
+  const [suggestFallbackToUniversal, setSuggestFallbackToUniversal] = useState(false);
   const [revealedHintIndices, setRevealedHintIndices] = useState<Set<number>>(new Set());
   const [firstLetterHintIdx, setFirstLetterHintIdx] = useState<number | null>(null);
   const [hintsUsed, setHintsUsed] = useState(0);
@@ -142,7 +160,10 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
   } | null>(null);
 
   const asrProviderRef = useRef<BrowserArabicSpeechProvider>(new BrowserArabicSpeechProvider());
-  const vadRef = useRef<VoiceActivityMonitor>(new VoiceActivityMonitor());
+  const universalProviderRef = useRef<UniversalAudioTasmiProvider>(
+    new UniversalAudioTasmiProvider(),
+  );
+  const activeEngineRef = useRef<TasmiEngineMode>(tasmiEngineMode);
   const committedStateRef = useRef<TasmiSessionState>(createInitialTasmiState([]));
   const providerCaps = useMemo(() => asrProviderRef.current.getCapabilities(), []);
 
@@ -193,7 +214,7 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
   useEffect(() => {
     return () => {
       asrProviderRef.current.stop();
-      vadRef.current.stop();
+      universalProviderRef.current.abort();
     };
   }, []);
 
@@ -539,12 +560,18 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
     setFirstLetterHintIdx(null);
   }, []);
 
-  const startTasmiSession = async (keepExistingProgress = false) => {
+  const startTasmiSession = (
+    keepExistingProgress = false,
+    overrideMode?: TasmiEngineMode,
+  ) => {
+    const mode = overrideMode ?? tasmiEngineMode;
     setTasmiError(null);
+    setSuggestFallbackToUniversal(false);
     setTasmiSummary(null);
     setLastSpokenPreview('');
     setFirstLetterHintIdx(null);
     setSilentSeconds(0);
+    setIsTranscribingAudio(false);
 
     if (!keepExistingProgress) {
       const fresh = createInitialTasmiState(tasmiVerses);
@@ -554,28 +581,30 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
       setHintsUsed(0);
     }
 
-    try {
-      await vadRef.current.start((rms, _speaking, silentSec) => {
-        setMicLevel(Math.min(100, Math.round(rms * 420)));
-        setSilentSeconds(silentSec);
-      });
-      setIsRecording(true);
-      if (!tasmiStartedAt || !keepExistingProgress) {
-        setTasmiStartedAt(Date.now());
-      }
+    activeEngineRef.current = mode;
+    if (!tasmiStartedAt || !keepExistingProgress) {
+      setTasmiStartedAt(Date.now());
+    }
 
-      asrProviderRef.current.start(
-        (finalDelta, interimTxt, conf) => {
-          if (finalDelta) {
-            const committed = applySpokenTokensToSession(
-              committedStateRef.current,
-              finalDelta,
-              conf,
-              false,
-            );
-            committedStateRef.current = committed;
-            setTasmiState(committed);
-            setLastSpokenPreview(finalDelta);
+    if (mode === 'web_speech') {
+      // Must execute synchronously inside user tap gesture (required on iOS Safari & Android Chrome)
+      // and never lock getUserMedia simultaneously.
+      setIsRecording(true);
+      asrProviderRef.current.start({
+        onTranscript: (finalAlts, interimTxt, conf) => {
+          if (finalAlts.length > 0) {
+            const bestFinal = pickBestSpokenAlternative(committedStateRef.current, finalAlts);
+            if (bestFinal) {
+              const committed = applySpokenTokensToSession(
+                committedStateRef.current,
+                bestFinal,
+                conf,
+                false,
+              );
+              committedStateRef.current = committed;
+              setTasmiState(committed);
+              setLastSpokenPreview(bestFinal);
+            }
           }
           if (interimTxt) {
             const previewState = applySpokenTokensToSession(
@@ -588,36 +617,93 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
             setLastSpokenPreview(interimTxt);
           }
         },
-        (errMsg) => {
+        onActivity: (level) => {
+          setMicLevel(level);
+        },
+        onError: (errMsg, suggestUniversal) => {
           setTasmiError(errMsg);
-        },
-        () => {
+          setSuggestFallbackToUniversal(Boolean(suggestUniversal && mediaRecorderSupported));
           setIsRecording(false);
+          setMicLevel(0);
         },
-      );
-    } catch (err) {
-      vadRef.current.stop();
-      setIsRecording(false);
-      setTasmiError(
-        err instanceof Error
-          ? err.message
-          : 'Izin mikrofon ditolak atau tidak tersedia pada perangkat ini.',
-      );
+        onEnd: () => {
+          setIsRecording(false);
+          setMicLevel(0);
+        },
+      });
+      return;
     }
+
+    // Universal Mobile Mode: single shared MediaStream (MediaRecorder + VAD, zero mic conflict)
+    void (async () => {
+      try {
+        await universalProviderRef.current.start({
+          onTranscript: (transcript, conf) => {
+            const committed = applySpokenTokensToSession(
+              committedStateRef.current,
+              transcript,
+              conf,
+              false,
+            );
+            committedStateRef.current = committed;
+            setTasmiState(committed);
+            setLastSpokenPreview(transcript);
+          },
+          onLevel: (level, _speaking, silentSec) => {
+            setMicLevel(level);
+            setSilentSeconds(silentSec);
+          },
+          onProcessingChange: (processing) => {
+            setIsTranscribingAudio(processing);
+          },
+          onError: (errMsg) => {
+            setTasmiError(errMsg);
+          },
+        });
+        setIsRecording(true);
+      } catch (err) {
+        universalProviderRef.current.abort();
+        setIsRecording(false);
+        setMicLevel(0);
+        setTasmiError(
+          err instanceof Error
+            ? err.message
+            : 'Izin mikrofon ditolak atau tidak tersedia pada perangkat ini.',
+        );
+      }
+    })();
   };
 
-  const stopTasmiSession = () => {
-    asrProviderRef.current.stop();
-    vadRef.current.stop();
-    setIsRecording(false);
-    setMicLevel(0);
-    const finalReport = buildTasmiReport(committedStateRef.current, revealedHintIndices);
-    const durationSec = tasmiStartedAt ? Math.max(1, Math.round((Date.now() - tasmiStartedAt) / 1000)) : 0;
-    setTasmiSummary({
-      durationSec,
-      report: finalReport,
-      saved: false,
-    });
+  const handleFlushUniversalNow = () => {
+    if (!isRecording || activeEngineRef.current !== 'universal') return;
+    void universalProviderRef.current.flushNow();
+  };
+
+  const stopTasmiSession = async () => {
+    if (isStoppingSession) return;
+    setIsStoppingSession(true);
+    try {
+      if (activeEngineRef.current === 'universal') {
+        await universalProviderRef.current.stopAndFlush();
+      } else {
+        asrProviderRef.current.stop();
+      }
+    } finally {
+      setIsRecording(false);
+      setIsTranscribingAudio(false);
+      setIsStoppingSession(false);
+      setMicLevel(0);
+      setSilentSeconds(0);
+      const finalReport = buildTasmiReport(committedStateRef.current, revealedHintIndices);
+      const durationSec = tasmiStartedAt
+        ? Math.max(1, Math.round((Date.now() - tasmiStartedAt) / 1000))
+        : 0;
+      setTasmiSummary({
+        durationSec,
+        report: finalReport,
+        saved: false,
+      });
+    }
   };
 
   const applyTasmiHint = (kind: 'first_letter' | 'first_word' | 'next_word' | 'one_verse' | 'audio') => {
@@ -662,7 +748,10 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
       possibleErrors: tasmiSummary.report.possibleErrors,
       repeatCount: tasmiSummary.report.repeatedWordsCount,
       hintsUsed,
-      providerName: providerCaps.name,
+      providerName:
+        activeEngineRef.current === 'universal'
+          ? 'Mode Rekam Universal (Android & iOS)'
+          : providerCaps.name,
       createdAt: Date.now(),
     });
     setTasmiSummary({...tasmiSummary, saved: true});
@@ -1120,88 +1209,174 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
               <p>{providerCaps.externalTransmissionNote}</p>
             </div>
 
-            {/* Target Range Selector */}
-            <div className="rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131C19] p-5 flex flex-wrap items-end justify-between gap-4">
-              <div className="flex flex-wrap items-end gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-stone-500 mb-1">Surah</label>
-                  <select
-                    value={tasmiSurahId}
-                    disabled={isRecording}
-                    onChange={(e) => {
-                      const id = Number(e.target.value);
-                      setTasmiSurahId(id);
-                      setTasmiStart(1);
-                      setTasmiEnd(Math.min(7, getSurahById(id).verses_count));
+            {/* Target Range Selector & Dual-Engine Mobile Voice Mode */}
+            <div className="rounded-2xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#131C19] p-5 space-y-4">
+              {/* Dual-Engine Voice Recognition Mode Selector */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-stone-200/80 dark:border-stone-800">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-stone-800 dark:text-stone-200 flex items-center gap-1.5">
+                    <Smartphone className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    Mesin Pengenal Suara Arab
+                  </div>
+                  <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                    {tasmiEngineMode === 'universal'
+                      ? 'Kompatibel di semua HP Android & iOS (otomatis memeriksa bacaan setiap jeda napas ~1,5 detik atau lewat tombol Periksa).'
+                      : isMobile
+                        ? 'Streaming langsung via browser HP (jika suara tidak masuk di HP ini, beralih ke Mode Universal).'
+                        : 'Streaming langsung kata per kata via Web Speech API browser.'}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-stone-100 dark:bg-stone-900 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isRecording || !mediaRecorderSupported}
+                    onClick={() => {
+                      setTasmiEngineMode('universal');
+                      setTasmiError(null);
+                      setSuggestFallbackToUniversal(false);
                     }}
-                    className="min-h-[42px] rounded-xl border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-stone-900 px-3 text-xs"
+                    className={`min-h-[38px] px-3 rounded-lg text-[11px] font-semibold transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50 ${
+                      tasmiEngineMode === 'universal'
+                        ? 'bg-emerald-800 text-white shadow-xs'
+                        : 'text-stone-600 dark:text-stone-300 hover:bg-stone-200/70 dark:hover:bg-stone-800'
+                    }`}
                   >
-                    {SURAHS.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.id}. {s.name_simple}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-stone-500 mb-1">Ayat Awal</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={activeTasmiSurah.verses_count}
-                    disabled={isRecording}
-                    value={tasmiStart}
-                    onChange={(e) => setTasmiStart(Math.max(1, Math.min(activeTasmiSurah.verses_count, Number(e.target.value) || 1)))}
-                    className="w-20 min-h-[42px] rounded-xl border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-stone-900 px-3 text-xs font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-stone-500 mb-1">Ayat Akhir</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={activeTasmiSurah.verses_count}
-                    disabled={isRecording}
-                    value={tasmiEnd}
-                    onChange={(e) => setTasmiEnd(Math.max(1, Math.min(activeTasmiSurah.verses_count, Number(e.target.value) || 1)))}
-                    className="w-20 min-h-[42px] rounded-xl border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-stone-900 px-3 text-xs font-mono-num"
-                  />
+                    <Smartphone className="w-3.5 h-3.5" />
+                    Universal (Semua HP)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRecording || !webSpeechSupported}
+                    onClick={() => {
+                      setTasmiEngineMode('web_speech');
+                      setTasmiError(null);
+                      setSuggestFallbackToUniversal(false);
+                    }}
+                    className={`min-h-[38px] px-3 rounded-lg text-[11px] font-semibold transition-colors flex items-center justify-center gap-1.5 disabled:opacity-45 ${
+                      tasmiEngineMode === 'web_speech'
+                        ? 'bg-emerald-800 text-white shadow-xs'
+                        : 'text-stone-600 dark:text-stone-300 hover:bg-stone-200/70 dark:hover:bg-stone-800'
+                    }`}
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    Web Speech Langsung
+                  </button>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {!isRecording ? (
-                  <>
-                    {hasProgress && (
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-stone-500 mb-1">Surah</label>
+                    <select
+                      value={tasmiSurahId}
+                      disabled={isRecording}
+                      onChange={(e) => {
+                        const id = Number(e.target.value);
+                        setTasmiSurahId(id);
+                        setTasmiStart(1);
+                        setTasmiEnd(Math.min(7, getSurahById(id).verses_count));
+                      }}
+                      className="min-h-[42px] rounded-xl border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-stone-900 px-3 text-xs"
+                    >
+                      {SURAHS.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.id}. {s.name_simple}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-stone-500 mb-1">Ayat Awal</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={activeTasmiSurah.verses_count}
+                      disabled={isRecording}
+                      value={tasmiStart}
+                      onChange={(e) =>
+                        setTasmiStart(
+                          Math.max(1, Math.min(activeTasmiSurah.verses_count, Number(e.target.value) || 1)),
+                        )
+                      }
+                      className="w-20 min-h-[42px] rounded-xl border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-stone-900 px-3 text-xs font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-stone-500 mb-1">Ayat Akhir</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={activeTasmiSurah.verses_count}
+                      disabled={isRecording}
+                      value={tasmiEnd}
+                      onChange={(e) =>
+                        setTasmiEnd(
+                          Math.max(1, Math.min(activeTasmiSurah.verses_count, Number(e.target.value) || 1)),
+                        )
+                      }
+                      className="w-20 min-h-[42px] rounded-xl border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-stone-900 px-3 text-xs font-mono-num"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {!isRecording ? (
+                    <>
+                      {hasProgress && (
+                        <button
+                          type="button"
+                          onClick={() => startTasmiSession(true)}
+                          className="min-h-[46px] px-4 rounded-xl border border-emerald-700 text-emerald-800 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center gap-2"
+                        >
+                          <Mic className="w-4 h-4" />
+                          Lanjut / Perbaiki dari Kursor
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => void startTasmiSession(true)}
-                        className="min-h-[46px] px-4 rounded-xl border border-emerald-700 text-emerald-800 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center gap-2"
+                        onClick={() => startTasmiSession(false)}
+                        disabled={tasmiLoading || tasmiAlignment.words.length === 0}
+                        className="min-h-[46px] px-5 rounded-xl bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 flex items-center gap-2 disabled:opacity-50"
                       >
                         <Mic className="w-4 h-4" />
-                        Lanjut / Perbaiki dari Kursor
+                        {hasProgress ? 'Mulai Ulang dari Awal' : "Aktifkan Mikrofon & Mulai Tasmi'"}
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void startTasmiSession(false)}
-                      disabled={tasmiLoading || tasmiAlignment.words.length === 0}
-                      className="min-h-[46px] px-5 rounded-xl bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 flex items-center gap-2 disabled:opacity-50"
-                    >
-                      <Mic className="w-4 h-4" />
-                      {hasProgress ? 'Mulai Ulang dari Awal' : 'Aktifkan Mikrofon & Mulai Tasmi\''}
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={stopTasmiSession}
-                    className="min-h-[46px] px-5 rounded-xl bg-red-700 text-white text-xs font-semibold hover:bg-red-800 flex items-center gap-2"
-                  >
-                    <MicOff className="w-4 h-4" />
-                    Selesai & Evaluasi
-                  </button>
-                )}
+                    </>
+                  ) : (
+                    <>
+                      {activeEngineRef.current === 'universal' && (
+                        <button
+                          type="button"
+                          disabled={isTranscribingAudio || isStoppingSession}
+                          onClick={handleFlushUniversalNow}
+                          className="min-h-[46px] px-4 rounded-xl bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 flex items-center gap-2 disabled:opacity-60"
+                        >
+                          {isTranscribingAudio ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Send className="w-4 h-4" />
+                          )}
+                          Periksa Bacaan Sekarang
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isStoppingSession}
+                        onClick={() => void stopTasmiSession()}
+                        className="min-h-[46px] px-5 rounded-xl bg-red-700 text-white text-xs font-semibold hover:bg-red-800 flex items-center gap-2 disabled:opacity-60"
+                      >
+                        {isStoppingSession ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <MicOff className="w-4 h-4" />
+                        )}
+                        {isStoppingSession ? 'Menyelesaikan...' : 'Selesai & Evaluasi'}
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -1209,12 +1384,22 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
             {isRecording && (
               <div className="rounded-xl border border-emerald-700/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-4 text-xs">
                 <div className="flex items-center gap-2.5 font-semibold text-emerald-900 dark:text-emerald-300">
-                  <span className="h-2.5 w-2.5 rounded-full bg-red-600 animate-pulse" aria-hidden="true" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-red-600 animate-pulse shrink-0" aria-hidden="true" />
                   <span>
-                    Mikrofon Aktif — Ketuk kata merah/kuning atau ulangi bacaannya untuk memperbaiki otomatis
+                    {isTranscribingAudio
+                      ? 'Memeriksa potongan bacaan Arab Anda...'
+                      : activeEngineRef.current === 'universal'
+                        ? 'Mikrofon Aktif (Mode Universal HP) — Bacalah ayat dengan tenang, beri jeda 1,5 detik atau ketuk "Periksa Bacaan Sekarang"'
+                        : 'Mikrofon Aktif — Ketuk kata merah/kuning atau ulangi bacaannya untuk memperbaiki otomatis'}
                   </span>
                 </div>
                 <div className="flex items-center gap-3">
+                  {isTranscribingAudio && (
+                    <span className="inline-flex items-center gap-1 text-emerald-800 dark:text-emerald-300 font-medium">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Mengenali...
+                    </span>
+                  )}
                   {lastSpokenPreview && (
                     <span className="font-quran text-base text-stone-700 dark:text-stone-300 max-w-[180px] truncate">
                       {lastSpokenPreview}
@@ -1222,7 +1407,7 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
                   )}
                   <div className="w-24 h-2 rounded-full bg-stone-200 dark:bg-stone-800 overflow-hidden">
                     <div
-                      className="h-full bg-emerald-700 transition-transform origin-left"
+                      className="h-full bg-emerald-700 transition-all duration-100"
                       style={{width: `${micLevel}%`}}
                     />
                   </div>
@@ -1236,9 +1421,23 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
             )}
 
             {tasmiError && (
-              <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-xs text-red-800 dark:text-red-200 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{tasmiError}</span>
+              <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-xs text-red-800 dark:text-red-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{tasmiError}</span>
+                </div>
+                {suggestFallbackToUniversal && tasmiEngineMode === 'web_speech' && mediaRecorderSupported && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTasmiEngineMode('universal');
+                      startTasmiSession(hasProgress, 'universal');
+                    }}
+                    className="min-h-[36px] px-3.5 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 shrink-0"
+                  >
+                    Beralih ke Mode Universal (Semua HP)
+                  </button>
+                )}
               </div>
             )}
 
@@ -1540,7 +1739,7 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
                       type="button"
                       onClick={() => {
                         handleJumpToNextCorrection();
-                        void startTasmiSession(true);
+                        startTasmiSession(true);
                       }}
                       className="min-h-[42px] px-4 rounded-xl bg-red-700 text-white text-xs font-semibold flex items-center gap-1.5"
                     >
@@ -1550,7 +1749,7 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => void startTasmiSession(false)}
+                    onClick={() => startTasmiSession(false)}
                     className="min-h-[42px] px-4 rounded-xl bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1.5"
                   >
                     <RotateCcw className="w-4 h-4" />

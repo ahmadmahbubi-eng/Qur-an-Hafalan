@@ -28,6 +28,23 @@ function getGeminiClient(): GoogleGenAI | null {
   return geminiClient;
 }
 
+// Dedicated v1beta client required for gemini-3.5-transcribe audio transcription
+let audioGeminiClient: GoogleGenAI | null = null;
+function getAudioGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  if (!audioGeminiClient) {
+    audioGeminiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
+    });
+  }
+  return audioGeminiClient;
+}
+
 interface EnhancedTafsirPayload {
   vocalizedArabic?: string;
   indonesian?: string;
@@ -221,11 +238,103 @@ async function startServer() {
       },
     }),
   );
-  app.use(express.json({limit: '64kb'}));
+  const defaultJsonParser = express.json({limit: '64kb'});
+  app.use((req, res, next) => {
+    if (req.path === '/api/tasmi/transcribe') {
+      next();
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ok: true});
   });
+
+  // Universal mobile Arabic Qur'an recitation transcription route (works on all Android & iOS phones)
+  const ALLOWED_AUDIO_MIMES = new Set([
+    'audio/webm',
+    'audio/mp4',
+    'audio/m4a',
+    'audio/x-m4a',
+    'audio/aac',
+    'audio/mpeg',
+    'audio/mp3',
+    'audio/ogg',
+    'audio/wav',
+  ]);
+
+  app.post(
+    '/api/tasmi/transcribe',
+    express.json({limit: '6mb'}),
+    async (req: Request, res: Response) => {
+      const body = req.body as Record<string, unknown> | null;
+      if (!body || typeof body !== 'object') {
+        res.status(400).json({error: 'Data audio tidak valid.'});
+        return;
+      }
+
+      const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+      const rawMime = typeof body.mimeType === 'string' ? body.mimeType.split(';')[0].trim().toLowerCase() : 'audio/webm';
+      const cleanMime = ALLOWED_AUDIO_MIMES.has(rawMime) ? rawMime : 'audio/webm';
+
+      if (!audioBase64 || audioBase64.length < 100 || audioBase64.length > 5_500_000) {
+        res.status(400).json({error: 'Rekaman suara terlalu pendek atau melebihi batas ukuran.'});
+        return;
+      }
+
+      const audioAi = getAudioGeminiClient();
+      if (!audioAi) {
+        res.status(503).json({
+          error: 'Layanan transkripsi suara server belum aktif. Gunakan Mode Web Speech atau periksa pengaturan API.',
+        });
+        return;
+      }
+
+      try {
+        const interaction = await audioAi.interactions.create({
+          model: 'gemini-3.5-transcribe',
+          input: [
+            {
+              type: 'audio',
+              data: audioBase64,
+              mime_type: cleanMime,
+            },
+            {
+              type: 'text',
+              text: "Transcribe this Arabic Qur'an recitation strictly and literally word-for-word in standard Arabic script (not Urdu/Farsi letters). Output ONLY the exact Arabic words actually spoken in the recording. If there is only silence or noise with no Arabic speech, return an empty string. Never invent, complete, or correct missing words.",
+            },
+          ],
+          store: false,
+        });
+
+        const transcript = (interaction.output_text || '')
+          .replace(/[\u06CC\u06D2\u06D3]/g, 'ي')
+          .replace(/[\u06C1\u06C2\u06C3\u06BE]/g, 'ه')
+          .replace(/[\u06A9\u06AA]/g, 'ك')
+          .replace(/\u06BA/g, 'ن')
+          .replace(/[^\u0600-\u06FF\s]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+        res.json({transcript, confidence: transcript ? 0.9 : 0});
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal mengenali bacaan audio.';
+        const status =
+          /429|RESOURCE_EXHAUSTED/i.test(message)
+            ? 429
+            : /403|PERMISSION_DENIED|API_KEY_INVALID/i.test(message)
+              ? 403
+              : 502;
+        res.status(status).json({
+          error:
+            status === 429
+              ? 'Batas sementara pengenalan suara tercapai. Tunggu beberapa detik lalu ulangi.'
+              : 'Gagal memproses rekaman suara saat ini. Pastikan koneksi internet stabil dan coba lagi.',
+        });
+      }
+    },
+  );
 
   // Lightweight cached Nominatim geocoding proxy for worldwide village/desa lookup
   const geoCache = new Map<string, {ts: number; data: unknown}>();
