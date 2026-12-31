@@ -222,8 +222,51 @@ export function buildVerseAudioUrl(reciter: Reciter, surahId: number, verseNumbe
   return `https://everyayah.com/data/${reciter.everyAyahFolder}/${s}${v}.mp3`;
 }
 
-export function buildWordAudioUrl(audioPath: string | null): string | null {
+export function buildCanonicalWordAudioPath(
+  surahId: number,
+  verseNumber: number,
+  wordPosition: number,
+): string | null {
+  if (!Number.isInteger(surahId) || surahId < 1 || surahId > 114) return null;
+  if (!Number.isInteger(verseNumber) || verseNumber < 1) return null;
+  if (!Number.isInteger(wordPosition) || wordPosition < 1) return null;
+  const s = String(surahId).padStart(3, '0');
+  const v = String(verseNumber).padStart(3, '0');
+  const w = String(wordPosition).padStart(3, '0');
+  return `wbw/${s}_${v}_${w}.mp3`;
+}
+
+/**
+ * Resolves exact word-by-word pronunciation audio on audio.qurancdn.com.
+ *
+ * IMPORTANT: Quran.com API v4 `word.audio_url` shifts forward by +1 after every
+ * waqf sign (ۖ ۗ ۙ ۚ ۘ ۛ) or Rub' al-Hizb sign (۞) in a verse, causing wrong words
+ * (or 404s) to play. Meanwhile the CDN files `wbw/{SSS}_{VVV}_{WWW}.mp3` are indexed
+ * strictly by 1-based actual word position (excluding pause/hizb marks).
+ * Always derive the URL from (verseKey, wordPosition) or `location` whenever available.
+ */
+export function buildWordAudioUrl(
+  audioPath: string | null,
+  verseKey?: string,
+  wordPosition?: number,
+  location?: string,
+): string | null {
+  if (verseKey && typeof wordPosition === 'number' && wordPosition >= 1) {
+    const parts = verseKey.split(':');
+    const surahId = Number(parts[0]);
+    const verseNum = Number(parts[1]);
+    const canonical = buildCanonicalWordAudioPath(surahId, verseNum, Math.floor(wordPosition));
+    if (canonical) return `https://audio.qurancdn.com/${canonical}`;
+  }
+  if (location) {
+    const locParts = location.split(':').map(Number);
+    if (locParts.length === 3) {
+      const canonical = buildCanonicalWordAudioPath(locParts[0], locParts[1], locParts[2]);
+      if (canonical) return `https://audio.qurancdn.com/${canonical}`;
+    }
+  }
   if (!audioPath) return null;
   if (audioPath.startsWith('http')) return audioPath;
   return `https://audio.qurancdn.com/${audioPath}`;
 }
+

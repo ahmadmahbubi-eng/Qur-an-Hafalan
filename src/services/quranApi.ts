@@ -2,7 +2,7 @@ import datasetManifestJson from '../data/datasetManifest.json';
 import juzsJson from '../data/juzs.json';
 import seedVersesJson from '../data/seedVerses.json';
 import surahsJson from '../data/surahs.json';
-import {buildVerseAudioUrl, getReciterById, VERIFIED_TAFSIRS} from '../data/reciters';
+import {buildCanonicalWordAudioPath, buildVerseAudioUrl, getReciterById, VERIFIED_TAFSIRS} from '../data/reciters';
 import {db, type CachedVerseRow} from '../db/sakitaDb';
 import type {DatasetManifest, JuzInfo, QuranWord, Surah, TafsirBundle, Verse} from '../types/quran';
 import {
@@ -88,18 +88,39 @@ function mapRawVerse(raw: RawApiVerse, translationId: number): CachedVerseRow {
     rub_el_hizb_number: raw.rub_el_hizb_number,
     ruku_number: raw.ruku_number,
     sajdah_number: raw.sajdah_number ?? null,
-    words: (raw.words || []).map((w) => ({
-      id: w.id,
-      position: w.position,
-      audio_url: w.audio_url ?? null,
-      char_type_name: w.char_type_name,
-      text_uthmani: w.text_uthmani,
-      line_number: w.line_number,
-      page_number: w.page_number,
-      location: w.location,
-      translation: w.translation,
-      transliteration: w.transliteration,
-    })),
+    words: (() => {
+      let actualWordPos = 0;
+      return (raw.words || []).map((w) => {
+        if (w.char_type_name === 'word') {
+          actualWordPos += 1;
+          const pos = actualWordPos;
+          return {
+            id: w.id,
+            position: pos,
+            audio_url: buildCanonicalWordAudioPath(surahId, raw.verse_number, pos),
+            char_type_name: w.char_type_name,
+            text_uthmani: w.text_uthmani,
+            line_number: w.line_number,
+            page_number: w.page_number,
+            location: `${raw.verse_key}:${pos}`,
+            translation: w.translation,
+            transliteration: w.transliteration,
+          };
+        }
+        return {
+          id: w.id,
+          position: w.position,
+          audio_url: null,
+          char_type_name: w.char_type_name,
+          text_uthmani: w.text_uthmani,
+          line_number: w.line_number,
+          page_number: w.page_number,
+          location: w.location,
+          translation: w.translation,
+          transliteration: w.transliteration,
+        };
+      });
+    })(),
     translations: (raw.translations || []).map((t) => ({
       id: t.id,
       resource_id: t.resource_id,

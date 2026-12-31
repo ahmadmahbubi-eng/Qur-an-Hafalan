@@ -134,7 +134,12 @@ export const MushafView: React.FC<MushafViewProps> = ({
   const [meaningFocusMode, setMeaningFocusMode] = useState<boolean>(false);
 
   // Modals / Popovers
-  const [selectedWord, setSelectedWord] = useState<{word: QuranWord; verseKey: string} | null>(null);
+  const [selectedWord, setSelectedWord] = useState<{
+    word: QuranWord;
+    verse: Verse;
+    wordPosition: number;
+  } | null>(null);
+  const [wordAudioStatus, setWordAudioStatus] = useState<'idle' | 'playing' | 'error'>('idle');
   const [tafsirVerse, setTafsirVerse] = useState<Verse | null>(null);
   const [tafsirSourceId, setTafsirSourceId] = useState<number>(VERIFIED_TAFSIRS[0].id);
   const [tafsirBundle, setTafsirBundle] = useState<TafsirBundle | null>(null);
@@ -411,13 +416,50 @@ export const MushafView: React.FC<MushafViewProps> = ({
     await refreshMarkers();
   };
 
-  const playWordAudio = (word: QuranWord) => {
-    const url = buildWordAudioUrl(word.audio_url);
-    if (!url) return;
-    if (!wordAudioRef.current) wordAudioRef.current = new Audio();
-    wordAudioRef.current.src = url;
-    wordAudioRef.current.play().catch(() => {});
-  };
+  const stopWordAudio = useCallback(() => {
+    const audio = wordAudioRef.current;
+    if (!audio) return;
+    try {
+      audio.pause();
+      audio.currentTime = 0;
+    } catch {
+      // Ignore reset errors on unloaded audio
+    }
+    setWordAudioStatus('idle');
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopWordAudio();
+    };
+  }, [stopWordAudio]);
+
+  const playWordAudio = useCallback((verse: Verse, word: QuranWord, wordPosition: number) => {
+    const url = buildWordAudioUrl(word.audio_url, verse.verse_key, wordPosition, word.location);
+    if (!url) {
+      setWordAudioStatus('error');
+      return;
+    }
+    if (!wordAudioRef.current) {
+      wordAudioRef.current = new Audio();
+    }
+    const audio = wordAudioRef.current;
+    try {
+      audio.pause();
+      audio.currentTime = 0;
+    } catch {
+      // Ignore reset errors
+    }
+    audio.onplaying = () => setWordAudioStatus('playing');
+    audio.onended = () => setWordAudioStatus('idle');
+    audio.onerror = () => setWordAudioStatus('error');
+    audio.src = url;
+    audio.load();
+    setWordAudioStatus('playing');
+    audio.play().catch(() => {
+      setWordAudioStatus('error');
+    });
+  }, []);
 
   const isWordHidden = (verse: Verse, word: QuranWord, wordIndexInVerse: number, totalWordsInVerse: number): boolean => {
     if (word.char_type_name === 'end') return false;
@@ -453,16 +495,19 @@ export const MushafView: React.FC<MushafViewProps> = ({
     }
   };
 
-  const handleWordClick = (verse: Verse, word: QuranWord, hidden: boolean) => {
+  const handleWordClick = (verse: Verse, word: QuranWord, hidden: boolean, wordPosition: number) => {
     if (word.char_type_name === 'end') return;
     const key = `${verse.verse_key}:${word.position}`;
     if (hidden) {
       setRevealedWords((prev) => new Set(prev).add(key));
       return;
     }
-    setSelectedWord({word, verseKey: verse.verse_key});
+    const safePosition = wordPosition >= 1 ? wordPosition : word.position;
+    setSelectedWord({word, verse, wordPosition: safePosition});
     if (!prefs.dataSaverMode) {
-      playWordAudio(word);
+      playWordAudio(verse, word, safePosition);
+    } else {
+      setWordAudioStatus('idle');
     }
   };
 
@@ -977,15 +1022,24 @@ export const MushafView: React.FC<MushafViewProps> = ({
 
                         {/* Verified Mushaf Line */}
                         <div
-                          className={`font-quran leading-[2.25] flex flex-wrap items-baseline ${
-                            isSpecialOpeningPage ? 'justify-center gap-x-2.5' : 'justify-between gap-x-1.5'
+                          className={`font-quran flex flex-wrap items-baseline ${
+                            meaningFocusMode || prefs.showWordMeaningInline
+                              ? 'leading-[2.1] justify-start gap-x-2.5 gap-y-3 py-1'
+                              : isSpecialOpeningPage
+                                ? 'leading-[2.25] justify-center gap-x-2.5'
+                                : 'leading-[2.25] justify-between gap-x-1.5'
                           }`}
                         >
                           {items.map(({word, verse}) => {
                             const actualWords = verse.words.filter((w) => w.char_type_name === 'word');
-                            const wIdx = actualWords.findIndex((w) => w.position === word.position);
+                            const wIdx = actualWords.findIndex((w) => w.id === word.id && w.position === word.position);
+                            const wordPosition = wIdx >= 0 ? wIdx + 1 : word.position;
                             const hidden = isWordHidden(verse, word, wIdx, actualWords.length);
                             const isPlayingThis = activePlayingVerseKey === verse.verse_key;
+                            const isSelectedWord =
+                              selectedWord?.verse.verse_key === verse.verse_key &&
+                              selectedWord?.wordPosition === wordPosition;
+                            const showMeaningUnderWord = (meaningFocusMode || prefs.showWordMeaningInline) && !hidden;
 
                             if (word.char_type_name === 'end') {
                               return (
@@ -1005,18 +1059,32 @@ export const MushafView: React.FC<MushafViewProps> = ({
                               <button
                                 key={`${verse.verse_key}-${word.position}`}
                                 type="button"
-                                onClick={() => handleWordClick(verse, word, hidden)}
-                                className={`rounded-md px-0.5 transition-colors ${
-                                  isPlayingThis
-                                    ? 'bg-emerald-100/90 dark:bg-emerald-900/50 text-emerald-950 dark:text-emerald-100'
-                                    : 'hover:bg-stone-200/70 dark:hover:bg-stone-800/70'
+                                onClick={() => handleWordClick(verse, word, hidden, wordPosition)}
+                                className={`${
+                                  showMeaningUnderWord
+                                    ? 'inline-flex flex-col items-center rounded-lg px-1.5 py-1'
+                                    : 'rounded-md px-0.5'
+                                } transition-colors ${
+                                  isSelectedWord
+                                    ? 'ring-2 ring-emerald-600/80 bg-emerald-50/90 dark:bg-emerald-950/70 text-emerald-950 dark:text-emerald-100'
+                                    : isPlayingThis
+                                      ? 'bg-emerald-100/90 dark:bg-emerald-900/50 text-emerald-950 dark:text-emerald-100'
+                                      : 'hover:bg-stone-200/70 dark:hover:bg-stone-800/70'
                                 } ${
                                   hidden
                                     ? 'text-transparent bg-stone-300/60 dark:bg-stone-700/60 select-none'
                                     : ''
                                 }`}
                               >
-                                {word.text_uthmani}
+                                <span>{word.text_uthmani}</span>
+                                {showMeaningUnderWord && word.translation?.text && (
+                                  <span
+                                    dir="ltr"
+                                    className="font-sans text-[11px] leading-tight text-stone-600 dark:text-stone-400 mt-0.5 font-normal max-w-[110px] text-center"
+                                  >
+                                    {word.translation.text}
+                                  </span>
+                                )}
                               </button>
                             );
                           })}
@@ -1078,8 +1146,13 @@ export const MushafView: React.FC<MushafViewProps> = ({
                   >
                     {pageLines[activeLineIdx].items.map(({word, verse}) => {
                       const actualWords = verse.words.filter((w) => w.char_type_name === 'word');
-                      const wIdx = actualWords.findIndex((w) => w.position === word.position);
+                      const wIdx = actualWords.findIndex((w) => w.id === word.id && w.position === word.position);
+                      const wordPosition = wIdx >= 0 ? wIdx + 1 : word.position;
                       const hidden = isWordHidden(verse, word, wIdx, actualWords.length);
+                      const isSelectedWord =
+                        selectedWord?.verse.verse_key === verse.verse_key &&
+                        selectedWord?.wordPosition === wordPosition;
+                      const showMeaningUnderWord = (meaningFocusMode || prefs.showWordMeaningInline) && !hidden;
                       if (word.char_type_name === 'end') {
                         return (
                           <span key={`${verse.verse_key}-${word.position}`} className="text-[0.65em] text-[#9A7B2C]">
@@ -1091,12 +1164,24 @@ export const MushafView: React.FC<MushafViewProps> = ({
                         <button
                           key={`${verse.verse_key}-${word.position}`}
                           type="button"
-                          onClick={() => handleWordClick(verse, word, hidden)}
-                          className={`rounded-lg px-1 ${
+                          onClick={() => handleWordClick(verse, word, hidden, wordPosition)}
+                          className={`inline-flex flex-col items-center rounded-lg px-1.5 py-1 transition-colors ${
+                            isSelectedWord
+                              ? 'ring-2 ring-emerald-600/80 bg-emerald-50/90 dark:bg-emerald-950/70'
+                              : 'hover:bg-emerald-50/60 dark:hover:bg-emerald-950/40'
+                          } ${
                             hidden ? 'text-transparent bg-stone-300/70 dark:bg-stone-700/70' : ''
                           }`}
                         >
-                          {word.text_uthmani}
+                          <span>{word.text_uthmani}</span>
+                          {showMeaningUnderWord && word.translation?.text && (
+                            <span
+                              dir="ltr"
+                              className="font-sans text-[11px] leading-tight text-stone-600 dark:text-stone-400 mt-0.5 font-normal"
+                            >
+                              {word.translation.text}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -1295,18 +1380,24 @@ export const MushafView: React.FC<MushafViewProps> = ({
                             </span>
                           );
                         }
-                        const wIdx = actualWords.findIndex((w) => w.position === word.position);
+                        const wIdx = actualWords.findIndex((w) => w.id === word.id && w.position === word.position);
+                        const wordPosition = wIdx >= 0 ? wIdx + 1 : word.position;
                         const hidden = isWordHidden(verse, word, wIdx, actualWords.length);
+                        const isSelectedWord =
+                          selectedWord?.verse.verse_key === verse.verse_key &&
+                          selectedWord?.wordPosition === wordPosition;
 
                         return (
                           <button
                             key={word.id}
                             type="button"
-                            onClick={() => handleWordClick(verse, word, hidden)}
+                            onClick={() => handleWordClick(verse, word, hidden, wordPosition)}
                             className={`inline-flex flex-col items-center rounded-lg px-1.5 py-0.5 transition-colors ${
                               hidden
                                 ? 'bg-stone-200/80 dark:bg-stone-800 text-transparent select-none hover:bg-stone-300/80'
-                                : 'hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
+                                : isSelectedWord
+                                  ? 'ring-2 ring-emerald-600/80 bg-emerald-50/90 dark:bg-emerald-950/70'
+                                  : 'hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
                             }`}
                           >
                             <span>{word.text_uthmani}</span>
@@ -1443,19 +1534,26 @@ export const MushafView: React.FC<MushafViewProps> = ({
       {selectedWord && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 p-4"
-          onClick={() => setSelectedWord(null)}
+          onClick={() => {
+            stopWordAudio();
+            setSelectedWord(null);
+          }}
         >
           <div
             className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#131C19] border border-stone-200 dark:border-stone-800 p-6 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-mono-num text-stone-500">
-                Kata {selectedWord.word.location}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-mono-num text-stone-500 dark:text-stone-400">
+                QS. {getSurahById(selectedWord.verse.surahId).name_simple} {selectedWord.verse.verse_key} · Kata ke-
+                {selectedWord.wordPosition}
               </span>
               <button
                 type="button"
-                onClick={() => setSelectedWord(null)}
+                onClick={() => {
+                  stopWordAudio();
+                  setSelectedWord(null);
+                }}
                 className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800"
               >
                 <X className="w-4 h-4" />
@@ -1471,21 +1569,33 @@ export const MushafView: React.FC<MushafViewProps> = ({
                 </div>
               )}
               <div className="text-base font-semibold text-emerald-800 dark:text-emerald-400">
-                {selectedWord.word.translation?.text || 'Makna kata belum tersedia'}
+                {selectedWord.word.translation?.text || 'Makna kata belum tersedia (unduh paket makna per kata)'}
               </div>
               <div className="text-[11px] text-stone-500 dark:text-stone-400">
                 Halaman {selectedWord.word.page_number} · Baris {selectedWord.word.line_number}
               </div>
             </div>
-            {selectedWord.word.audio_url && (
-              <button
-                type="button"
-                onClick={() => playWordAudio(selectedWord.word)}
-                className="w-full min-h-[44px] rounded-xl bg-emerald-800 text-white text-xs font-semibold flex items-center justify-center gap-2 hover:bg-emerald-900"
-              >
-                <Volume2 className="w-4 h-4" />
-                Putar Pelafalan Kata
-              </button>
+            {buildWordAudioUrl(
+              selectedWord.word.audio_url,
+              selectedWord.verse.verse_key,
+              selectedWord.wordPosition,
+              selectedWord.word.location,
+            ) && (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => playWordAudio(selectedWord.verse, selectedWord.word, selectedWord.wordPosition)}
+                  className="w-full min-h-[44px] rounded-xl bg-emerald-800 text-white text-xs font-semibold flex items-center justify-center gap-2 hover:bg-emerald-900"
+                >
+                  <Volume2 className={`w-4 h-4 ${wordAudioStatus === 'playing' ? 'animate-pulse' : ''}`} />
+                  {wordAudioStatus === 'playing' ? 'Memutar Pelafalan Kata...' : 'Putar Pelafalan Kata'}
+                </button>
+                {wordAudioStatus === 'error' && (
+                  <p className="text-[11px] text-center text-amber-700 dark:text-amber-300">
+                    Audio pelafalan kata membutuhkan koneksi internet saat belum tersimpan di cache browser.
+                  </p>
+                )}
+              </div>
             )}
           </div>
         </div>

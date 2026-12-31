@@ -225,19 +225,54 @@ function toArabicIndic(num: number): string {
     .join('');
 }
 
+const STANDALONE_WAQF_OR_SAJDAH_RE = /^[\u06D6-\u06ED]+$/;
+const STANDALONE_HIZB_RE = /^\u06DE$/;
+
+function tokenizeUthmaniWords(textUthmani: string): string[] {
+  const rawTokens = textUthmani.trim().split(/\s+/).filter(Boolean);
+  const words: string[] = [];
+  let pendingPrefix = '';
+
+  for (const token of rawTokens) {
+    if (STANDALONE_HIZB_RE.test(token)) {
+      pendingPrefix = pendingPrefix ? `${pendingPrefix} ${token}` : token;
+    } else if (STANDALONE_WAQF_OR_SAJDAH_RE.test(token)) {
+      if (words.length > 0) {
+        words[words.length - 1] = `${words[words.length - 1]} ${token}`;
+      } else {
+        pendingPrefix = pendingPrefix ? `${pendingPrefix} ${token}` : token;
+      }
+    } else {
+      words.push(pendingPrefix ? `${pendingPrefix} ${token}` : token);
+      pendingPrefix = '';
+    }
+  }
+
+  if (pendingPrefix && words.length > 0) {
+    words[words.length - 1] = `${words[words.length - 1]} ${pendingPrefix}`;
+  }
+  return words;
+}
+
 function synthesizeWordsFromUthmani(row: CompactQuranRow): QuranWord[] {
   const [id, surahId, verseNum, page, , , , , , textUthmani] = row;
-  const tokens = textUthmani.trim().split(/\s+/).filter(Boolean);
-  const words: QuranWord[] = tokens.map((token, idx) => ({
-    id: id * 100 + idx + 1,
-    position: idx + 1,
-    audio_url: null,
-    char_type_name: 'word',
-    text_uthmani: token,
-    line_number: ((verseNum - 1) % 15) + 1,
-    page_number: page,
-    location: `${surahId}:${verseNum}:${idx + 1}`,
-  }));
+  const tokens = tokenizeUthmaniWords(textUthmani);
+  const s = String(surahId).padStart(3, '0');
+  const v = String(verseNum).padStart(3, '0');
+  const words: QuranWord[] = tokens.map((token, idx) => {
+    const pos = idx + 1;
+    const w = String(pos).padStart(3, '0');
+    return {
+      id: id * 100 + pos,
+      position: pos,
+      audio_url: `wbw/${s}_${v}_${w}.mp3`,
+      char_type_name: 'word',
+      text_uthmani: token,
+      line_number: ((verseNum - 1) % 15) + 1,
+      page_number: page,
+      location: `${surahId}:${verseNum}:${pos}`,
+    };
+  });
   words.push({
     id: id * 100 + tokens.length + 1,
     position: tokens.length + 1,
