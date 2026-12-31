@@ -5,13 +5,22 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
+  const buildId =
+    command === 'build'
+      ? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      : 'dev';
+
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: false,
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -55,10 +64,18 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
+          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json/],
           maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,jpeg,webp,woff,woff2,json,gz,mp3}'],
-          globIgnores: ['**/Tangkapan_Layar_*', '**/official_app_logo_*'],
+          globIgnores: ['**/Tangkapan_Layar_*', '**/official_app_logo_*', '**/version.json'],
           runtimeCaching: [
+            {
+              urlPattern: /\/version\.json(\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -108,6 +125,23 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      // Emit a tiny uncached version.json on every production build so installed PWAs
+      // (including iOS Safari Home Screen apps) detect new deploys immediately.
+      {
+        name: 'emit-build-version',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.join(distDir, 'version.json'),
+              JSON.stringify({buildId, builtAt: new Date().toISOString()}),
+              'utf8',
+            );
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." still resolve in production builds.
       {

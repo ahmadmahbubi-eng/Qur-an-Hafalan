@@ -670,7 +670,17 @@ async function startServer() {
     },
   };
 
+  const setNoCacheHeaders = (res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+  };
+
   if (!isProd) {
+    app.get('/version.json', (_req: Request, res: Response) => {
+      setNoCacheHeaders(res);
+      res.json({buildId: 'dev', builtAt: new Date().toISOString()});
+    });
     const publicOfflineDir = path.resolve(__dirname, 'public', 'offline');
     if (fs.existsSync(publicOfflineDir)) {
       app.use('/offline', express.static(publicOfflineDir, offlineStaticOptions));
@@ -691,7 +701,17 @@ async function startServer() {
       express.static(distDir, {
         maxAge: '1d',
         setHeaders: (res, filePath) => {
-          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          const base = path.basename(filePath);
+          if (
+            base === 'index.html' ||
+            base === 'sw.js' ||
+            base === 'registerSW.js' ||
+            base === 'manifest.webmanifest' ||
+            base === 'version.json' ||
+            /^workbox-.*\.js$/.test(base)
+          ) {
+            setNoCacheHeaders(res);
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
@@ -700,6 +720,7 @@ async function startServer() {
     app.get('*', (_req: Request, res: Response) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
+        setNoCacheHeaders(res);
         res.sendFile(indexHtml);
       } else {
         res.status(404).send('Build belum tersedia. Jalankan npm run build terlebih dahulu.');
