@@ -118,6 +118,20 @@ export default defineConfig(({command}) => {
                 },
               },
             },
+            {
+              urlPattern: /^https:\/\/api\.quranpedia\.net\/v2\/.*/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'quranpedia-tafsir-cache',
+                expiration: {
+                  maxEntries: 200,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
           ],
         },
         devOptions: {

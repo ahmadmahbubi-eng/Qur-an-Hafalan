@@ -121,7 +121,8 @@ export interface TafsirSource {
   arabicName?: string;
   language: 'ar' | 'en';
   author: string;
-  sourceProvider: 'quran_com' | 'spa5k_jalalayn';
+  sourceProvider: 'quran_com' | 'spa5k_jalalayn' | 'quranpedia';
+  quranpediaBookId?: number;
   spa5kArabicSlug?: string;
   verifiedIdSlug?: string;
   verifiedIdLabel?: string;

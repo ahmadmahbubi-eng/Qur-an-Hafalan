@@ -167,6 +167,15 @@ export const VERIFIED_TAFSIRS: TafsirSource[] = [
     verifiedEnLabel: 'Tafsir al-Jalalayn English (AlTafsir)',
   },
   {
+    id: 160,
+    name: 'Tafsir Shafwatut Tafasir',
+    arabicName: 'صفوة التفاسير',
+    language: 'ar',
+    author: 'Syaikh Muhammad Ali Ash-Shabuni',
+    sourceProvider: 'quranpedia',
+    quranpediaBookId: 160,
+  },
+  {
     id: 16,
     name: 'Tafsir Al-Muyassar',
     arabicName: 'التفسير الميسر',

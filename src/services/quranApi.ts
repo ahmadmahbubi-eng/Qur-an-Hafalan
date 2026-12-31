@@ -567,6 +567,25 @@ export async function getTafsirBundleForVerse(tafsirId: number, verseKey: string
       const fbJson = (await fallbackRes.json()) as {data?: {text?: string}};
       rawText = stripHtmlTags(fbJson.data?.text || 'Teks tafsir tidak tersedia untuk ayat ini.');
     }
+  } else if (source.sourceProvider === 'quranpedia') {
+    const bookId = source.quranpediaBookId ?? source.id;
+    const res = await fetch(`https://api.quranpedia.net/v2/ayahs/${verseKey}/books/${bookId}`);
+    if (!res.ok) {
+      throw new Error(`Tafsir ${source.name} tidak dapat dimuat saat ini (HTTP ${res.status}).`);
+    }
+    const json = (await res.json()) as {data?: Array<{text?: string}>};
+    const seen = new Set<string>();
+    const passages = (Array.isArray(json.data) ? json.data : [])
+      .map((item) => stripHtmlTags(item.text || ''))
+      .filter((txt) => {
+        if (!txt || seen.has(txt)) return false;
+        seen.add(txt);
+        return true;
+      });
+    if (passages.length === 0) {
+      throw new Error(`Teks ${source.name} belum tersedia untuk QS. ${verseKey}.`);
+    }
+    rawText = passages.join('\n\n');
   } else {
     let loadedText = '';
     try {
