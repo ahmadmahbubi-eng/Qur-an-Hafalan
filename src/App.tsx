@@ -378,6 +378,7 @@ export default function App() {
               activeWordRange={audio.state.activeWordRange}
               onPlayVerses={audio.playVerses}
               onPlaySingleVerse={audio.playSingleVerse}
+              onPlayCustomMarkerSequence={audio.playCustomMarkerSequence}
               onPlayCustomWordSegment={audio.playCustomWordSegment}
               onAddTargetFromVerse={handleAddTargetFromVerse}
               onOpenTasmiForRange={handleOpenTasmiForRange}
@@ -459,6 +460,7 @@ export default function App() {
         onSeek={audio.seek}
         onSetCustomStartNow={audio.setCustomStartNow}
         onSetCustomStopNow={audio.setCustomStopNow}
+        onPlayCustomMarkerSequence={audio.playCustomMarkerSequence}
         onPlayCustomWordSegment={audio.playCustomWordSegment}
         onClearCustomLoop={audio.clearCustomLoop}
         externalModalOpen={tikrarModalOpen}

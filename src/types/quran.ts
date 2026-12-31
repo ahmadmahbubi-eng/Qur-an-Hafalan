@@ -147,11 +147,18 @@ export interface TafsirBundle {
 export type PauseMode = 'none' | 'fixed' | 'match_verse';
 export type WaqafRepeatMode = 'off' | 'waqaf' | 'custom';
 
+export interface CustomTikrarMarker {
+  id: string;
+  startWordPos: number; // 1-based actual word index in verse
+  endWordPos: number; // 1-based actual word index in verse
+}
+
 export interface TikrarConfig {
   verseRepeat: number; // 0 = unlimited
   rangeRepeat: number; // 0 = unlimited
   waqafMode?: WaqafRepeatMode; // 'off' | 'waqaf' | 'custom'
   waqafRepeat?: number; // 0 = unlimited
+  customVerseMarkers?: Record<string, CustomTikrarMarker[]>;
   pauseMode: PauseMode;
   pauseSeconds: number;
   cumulativeSambung: boolean;

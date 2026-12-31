@@ -38,6 +38,7 @@ import {
   SURAHS,
 } from '../services/quranApi';
 import type {
+  CustomTikrarMarker,
   MemorizationMode,
   MushafMode,
   QuranWord,
@@ -60,6 +61,7 @@ interface MushafViewProps {
   activeWordRange?: ActiveWordRange | null;
   onPlayVerses: (verses: Verse[], startFromKey?: string, customTikrar?: TikrarConfig) => void;
   onPlaySingleVerse: (verse: Verse) => void;
+  onPlayCustomMarkerSequence?: (verse: Verse, markers: CustomTikrarMarker[], startMarkerIdx?: number) => void;
   onPlayCustomWordSegment?: (verse: Verse, startWordPos: number, endWordPos: number) => void;
   onAddTargetFromVerse: (verse: Verse) => void;
   onOpenTasmiForRange: (surahId: number, startVerse: number, endVerse: number) => void;
@@ -90,6 +92,22 @@ const MEMO_MODES: Array<{id: MemorizationMode; label: string}> = [
   {id: 'sambung_ayat', label: 'Sambung Ayat'},
 ];
 
+const MARKER_WORD_STYLES = [
+  'bg-emerald-100/90 dark:bg-emerald-950/70 text-emerald-950 dark:text-emerald-100 ring-1 ring-emerald-500/60',
+  'bg-sky-100/90 dark:bg-sky-950/70 text-sky-950 dark:text-sky-100 ring-1 ring-sky-500/60',
+  'bg-violet-100/90 dark:bg-violet-950/70 text-violet-950 dark:text-violet-100 ring-1 ring-violet-500/60',
+  'bg-rose-100/90 dark:bg-rose-950/70 text-rose-950 dark:text-rose-100 ring-1 ring-rose-500/60',
+  'bg-amber-100/90 dark:bg-amber-950/70 text-amber-950 dark:text-amber-100 ring-1 ring-amber-500/60',
+];
+
+const MARKER_CHIP_STYLES = [
+  'border-emerald-600/40 bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200',
+  'border-sky-600/40 bg-sky-50/90 dark:bg-sky-950/50 text-sky-900 dark:text-sky-200',
+  'border-violet-600/40 bg-violet-50/90 dark:bg-violet-950/50 text-violet-900 dark:text-violet-200',
+  'border-rose-600/40 bg-rose-50/90 dark:bg-rose-950/50 text-rose-900 dark:text-rose-200',
+  'border-amber-600/40 bg-amber-50/90 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200',
+];
+
 function deterministicWordMask(verseId: number, wordPos: number, ratio: number): boolean {
   const hash = ((verseId * 31 + wordPos * 17) % 100) / 100;
   return hash < ratio;
@@ -106,6 +124,7 @@ export const MushafView: React.FC<MushafViewProps> = ({
   activeWordRange = null,
   onPlayVerses,
   onPlaySingleVerse,
+  onPlayCustomMarkerSequence,
   onPlayCustomWordSegment,
   onAddTargetFromVerse,
   onOpenTasmiForRange,
@@ -166,6 +185,74 @@ export const MushafView: React.FC<MushafViewProps> = ({
   const [downloadingAudio, setDownloadingAudio] = useState<boolean>(false);
   const [downloadProgress, setDownloadProgress] = useState<{done: number; total: number} | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // Multi-marker Pilihan Pengguna direct marking state
+  const isCustomWaqafMode = prefs.defaultTikrar.waqafMode === 'custom';
+  const [isMarkingCustomMode, setIsMarkingCustomMode] = useState<boolean>(isCustomWaqafMode);
+  const [pendingCustomStart, setPendingCustomStart] = useState<{
+    verseKey: string;
+    verseNumber: number;
+    wordPos: number;
+    wordText: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setIsMarkingCustomMode(isCustomWaqafMode);
+    if (!isCustomWaqafMode) {
+      setPendingCustomStart(null);
+    }
+  }, [isCustomWaqafMode]);
+
+  const customVerseMarkersMap = prefs.defaultTikrar.customVerseMarkers || {};
+  const waqafRepeatCount = prefs.defaultTikrar.waqafRepeat ?? 3;
+
+  const getVerseCustomMarkers = useCallback(
+    (verseKey: string): CustomTikrarMarker[] => customVerseMarkersMap[verseKey] || [],
+    [customVerseMarkersMap],
+  );
+
+  const updateVerseCustomMarkers = useCallback(
+    (verseKey: string, nextMarkers: CustomTikrarMarker[]) => {
+      const prevMap = prefs.defaultTikrar.customVerseMarkers || {};
+      const nextMap = {...prevMap};
+      if (nextMarkers.length === 0) {
+        delete nextMap[verseKey];
+      } else {
+        nextMap[verseKey] = nextMarkers;
+      }
+      onUpdatePrefs({
+        defaultTikrar: {
+          ...prefs.defaultTikrar,
+          waqafMode: 'custom',
+          customVerseMarkers: nextMap,
+        },
+      });
+    },
+    [onUpdatePrefs, prefs.defaultTikrar],
+  );
+
+  const getWordMarkerVisual = useCallback(
+    (verseKey: string, wordPos: number) => {
+      const markers = customVerseMarkersMap[verseKey] || [];
+      const isPendingStart =
+        pendingCustomStart?.verseKey === verseKey && pendingCustomStart.wordPos === wordPos;
+      const coveringIdx = markers.findIndex((m) => wordPos >= m.startWordPos && wordPos <= m.endWordPos);
+      const startNums: number[] = [];
+      const endNums: number[] = [];
+      markers.forEach((m, i) => {
+        if (m.startWordPos === wordPos) startNums.push(i + 1);
+        if (m.endWordPos === wordPos) endNums.push(i + 1);
+      });
+      let badge: string | null = null;
+      if (isPendingStart) {
+        badge = `▶#${markers.length + 1}`;
+      } else if (startNums.length > 0 || endNums.length > 0) {
+        badge = [...startNums.map((n) => `▶${n}`), ...endNums.map((n) => `${n}■`)].join(' ');
+      }
+      return {isPendingStart, coveringIdx, badge};
+    },
+    [customVerseMarkersMap, pendingCustomStart],
+  );
 
   const touchStartX = useRef<number | null>(null);
   const wordAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -508,6 +595,38 @@ export const MushafView: React.FC<MushafViewProps> = ({
       return;
     }
     const safePosition = wordPosition >= 1 ? wordPosition : word.position;
+
+    // Direct 2-tap multi-marker mode when Pilihan Pengguna is active
+    if (isCustomWaqafMode && isMarkingCustomMode) {
+      const existingMarkers = getVerseCustomMarkers(verse.verse_key);
+      if (!pendingCustomStart || pendingCustomStart.verseKey !== verse.verse_key) {
+        setPendingCustomStart({
+          verseKey: verse.verse_key,
+          verseNumber: verse.verse_number,
+          wordPos: safePosition,
+          wordText: word.text_uthmani,
+        });
+        showToast(
+          `Mulai Pilihan #${existingMarkers.length + 1} di Ayat ${verse.verse_number} Kata ${safePosition}. Sekarang ketuk kata tempat BERHENTI.`,
+        );
+      } else {
+        const startPos = Math.min(pendingCustomStart.wordPos, safePosition);
+        const endPos = Math.max(pendingCustomStart.wordPos, safePosition);
+        const nextNum = existingMarkers.length + 1;
+        const nextMarker: CustomTikrarMarker = {
+          id: `cm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          startWordPos: startPos,
+          endWordPos: endPos,
+        };
+        updateVerseCustomMarkers(verse.verse_key, [...existingMarkers, nextMarker]);
+        setPendingCustomStart(null);
+        showToast(
+          `Tanda Pilihan #${nextNum} tersimpan (Kata ${startPos}–${endPos}). Ketuk lagi untuk tanda berikutnya atau tekan Putar.`,
+        );
+      }
+      return;
+    }
+
     setSelectedWord({word, verse, wordPosition: safePosition});
     if (!prefs.dataSaverMode) {
       playWordAudio(verse, word, safePosition);
@@ -958,6 +1077,63 @@ export const MushafView: React.FC<MushafViewProps> = ({
         </div>
       ) : (
         <>
+          {/* Multi-Marker Pilihan Pengguna Bar */}
+          {isCustomWaqafMode && (
+            <div className="mb-4 rounded-xl border border-emerald-700/30 bg-emerald-50/80 dark:bg-emerald-950/30 px-4 py-3 text-xs text-emerald-950 dark:text-emerald-100 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex-1 min-w-[220px] leading-relaxed">
+                <div className="font-semibold text-emerald-900 dark:text-emerald-200">
+                  Mode Pengulangan Pilihan Pengguna (Multi-Tanda ·{' '}
+                  {waqafRepeatCount === 0 ? '∞ Tanpa Batas' : `${waqafRepeatCount}×`} per pilihan)
+                </div>
+                {isMarkingCustomMode ? (
+                  pendingCustomStart ? (
+                    <p className="mt-0.5 text-amber-900 dark:text-amber-200 font-medium">
+                      Mulai Pilihan #{getVerseCustomMarkers(pendingCustomStart.verseKey).length + 1} dipilih di Ayat{' '}
+                      {pendingCustomStart.verseNumber} Kata {pendingCustomStart.wordPos} (
+                      <span className="font-quran text-base mx-0.5">{pendingCustomStart.wordText}</span>) — sekarang ketuk
+                      kata tempat <strong>BERHENTI</strong>.
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 text-emerald-900/80 dark:text-emerald-200/80">
+                      Ketuk kata tempat <strong>MULAI</strong>, lalu ketuk kata tempat <strong>BERHENTI</strong>. Ulangi
+                      langkah yang sama untuk menambah <strong>Pilihan 1, Pilihan 2, Pilihan 3</strong>, dst. dalam satu
+                      ayat.
+                    </p>
+                  )
+                ) : (
+                  <p className="mt-0.5 text-stone-600 dark:text-stone-300">
+                    Mode tandai dijeda (ketuk kata untuk melihat makna). Aktifkan kembali untuk menandai Pilihan 1, 2, 3...
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {pendingCustomStart && (
+                  <button
+                    type="button"
+                    onClick={() => setPendingCustomStart(null)}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-amber-600/40 bg-white dark:bg-stone-900 text-amber-900 dark:text-amber-200 font-medium hover:bg-amber-50"
+                  >
+                    Batal Mulai
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMarkingCustomMode((v) => !v);
+                    setPendingCustomStart(null);
+                  }}
+                  className={`min-h-[34px] px-3 rounded-lg font-semibold transition-colors ${
+                    isMarkingCustomMode
+                      ? 'bg-emerald-800 text-white hover:bg-emerald-900'
+                      : 'border border-emerald-700/50 bg-white dark:bg-stone-900 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100'
+                  }`}
+                >
+                  {isMarkingCustomMode ? 'Mode Tandai: Aktif' : 'Aktifkan Mode Tandai'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Maqra' Attribution Banner */}
           {mode === 'maqra' && (
             <div className="mb-4 rounded-xl border border-stone-200 dark:border-stone-800 bg-white/70 dark:bg-[#131C19] px-4 py-2.5 text-xs text-stone-600 dark:text-stone-400 flex flex-wrap items-center justify-between gap-2">
@@ -1049,6 +1225,7 @@ export const MushafView: React.FC<MushafViewProps> = ({
                               selectedWord?.verse.verse_key === verse.verse_key &&
                               selectedWord?.wordPosition === wordPosition;
                             const showMeaningUnderWord = (meaningFocusMode || prefs.showWordMeaningInline) && !hidden;
+                            const markerVis = getWordMarkerVisual(verse.verse_key, wordPosition);
 
                             if (word.char_type_name === 'end') {
                               return (
@@ -1070,23 +1247,35 @@ export const MushafView: React.FC<MushafViewProps> = ({
                                 type="button"
                                 onClick={() => handleWordClick(verse, word, hidden, wordPosition)}
                                 className={`${
-                                  showMeaningUnderWord
-                                    ? 'inline-flex flex-col items-center rounded-lg px-1.5 py-1'
+                                  showMeaningUnderWord || markerVis.badge
+                                    ? 'inline-flex flex-col items-center rounded-lg px-1.5 py-0.5'
                                     : 'rounded-md px-0.5'
                                 } transition-colors ${
-                                  isSelectedWord
-                                    ? 'ring-2 ring-emerald-600/80 bg-emerald-50/90 dark:bg-emerald-950/70 text-emerald-950 dark:text-emerald-100'
-                                    : isInActiveWaqafSegment
-                                      ? 'bg-amber-100/95 dark:bg-amber-900/50 text-emerald-950 dark:text-amber-100 ring-1 ring-amber-400/70'
-                                      : isPlayingThis && !activeWordRange
-                                        ? 'bg-emerald-100/90 dark:bg-emerald-900/50 text-emerald-950 dark:text-emerald-100'
-                                        : 'hover:bg-stone-200/70 dark:hover:bg-stone-800/70'
+                                  markerVis.isPendingStart
+                                    ? 'bg-amber-500 text-white ring-2 ring-amber-700'
+                                    : isSelectedWord
+                                      ? 'ring-2 ring-emerald-600/80 bg-emerald-50/90 dark:bg-emerald-950/70 text-emerald-950 dark:text-emerald-100'
+                                      : isInActiveWaqafSegment
+                                        ? 'bg-amber-100/95 dark:bg-amber-900/50 text-emerald-950 dark:text-amber-100 ring-1 ring-amber-400/70'
+                                        : markerVis.coveringIdx >= 0
+                                          ? MARKER_WORD_STYLES[markerVis.coveringIdx % MARKER_WORD_STYLES.length]
+                                          : isPlayingThis && !activeWordRange
+                                            ? 'bg-emerald-100/90 dark:bg-emerald-900/50 text-emerald-950 dark:text-emerald-100'
+                                            : 'hover:bg-stone-200/70 dark:hover:bg-stone-800/70'
                                 } ${
                                   hidden
                                     ? 'text-transparent bg-stone-300/60 dark:bg-stone-700/60 select-none'
                                     : ''
                                 }`}
                               >
+                                {markerVis.badge && !hidden && (
+                                  <span
+                                    dir="ltr"
+                                    className="font-sans text-[9px] font-bold leading-none mb-0.5 opacity-90"
+                                  >
+                                    {markerVis.badge}
+                                  </span>
+                                )}
                                 <span>{word.text_uthmani}</span>
                                 {showMeaningUnderWord && word.translation?.text && (
                                   <span
@@ -1105,6 +1294,77 @@ export const MushafView: React.FC<MushafViewProps> = ({
                   })}
                 </div>
               </div>
+
+              {/* Marked Custom Sequences on Current Page */}
+              {displayedVerses.some((v) => getVerseCustomMarkers(v.verse_key).length > 0) && (
+                <div className="mt-4 pt-4 border-t border-[#E5DEC9] dark:border-stone-800 space-y-2.5">
+                  <div className="text-xs font-semibold text-emerald-900 dark:text-emerald-300">
+                    Daftar Tanda Pilihan Pengguna pada Halaman Ini:
+                  </div>
+                  {displayedVerses.map((v) => {
+                    const markers = getVerseCustomMarkers(v.verse_key);
+                    if (markers.length === 0) return null;
+                    return (
+                      <div
+                        key={v.verse_key}
+                        className="rounded-xl border border-stone-200/90 dark:border-stone-800 bg-white/80 dark:bg-stone-900/60 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-stone-700 dark:text-stone-300 mr-1">
+                            Ayat {v.verse_number}:
+                          </span>
+                          {markers.map((m, idx) => (
+                            <span
+                              key={m.id}
+                              className={`inline-flex items-center rounded-lg border text-[11px] overflow-hidden ${
+                                MARKER_CHIP_STYLES[idx % MARKER_CHIP_STYLES.length]
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onPlayCustomMarkerSequence?.(v, markers, idx)}
+                                className="px-2 py-1 font-medium hover:opacity-80"
+                              >
+                                Pilihan {idx + 1} (Kata {m.startWordPos}–{m.endWordPos})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateVerseCustomMarkers(
+                                    v.verse_key,
+                                    markers.filter((item) => item.id !== m.id),
+                                  )
+                                }
+                                aria-label={`Hapus Pilihan ${idx + 1}`}
+                                className="px-1.5 py-1 hover:text-red-600"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onPlayCustomMarkerSequence?.(v, markers, 0)}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-emerald-800 text-white text-[11px] font-semibold hover:bg-emerald-900 flex items-center gap-1"
+                          >
+                            <Play className="w-3 h-3 fill-current" />
+                            Putar 1–{markers.length} ({waqafRepeatCount === 0 ? '∞' : `${waqafRepeatCount}×`})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateVerseCustomMarkers(v.verse_key, [])}
+                            className="min-h-[32px] px-2 rounded-lg text-[11px] text-stone-500 hover:text-red-600"
+                          >
+                            Hapus
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Honest Layout Attribution Footer */}
               <div className="mt-6 pt-4 border-t border-[#E5DEC9] dark:border-stone-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-500 dark:text-stone-400">
@@ -1168,6 +1428,7 @@ export const MushafView: React.FC<MushafViewProps> = ({
                         wordPosition >= activeWordRange.startWordPos &&
                         wordPosition <= activeWordRange.endWordPos;
                       const showMeaningUnderWord = (meaningFocusMode || prefs.showWordMeaningInline) && !hidden;
+                      const markerVis = getWordMarkerVisual(verse.verse_key, wordPosition);
                       if (word.char_type_name === 'end') {
                         return (
                           <span key={`${verse.verse_key}-${word.position}`} className="text-[0.65em] text-[#9A7B2C]">
@@ -1181,15 +1442,27 @@ export const MushafView: React.FC<MushafViewProps> = ({
                           type="button"
                           onClick={() => handleWordClick(verse, word, hidden, wordPosition)}
                           className={`inline-flex flex-col items-center rounded-lg px-1.5 py-1 transition-colors ${
-                            isSelectedWord
-                              ? 'ring-2 ring-emerald-600/80 bg-emerald-50/90 dark:bg-emerald-950/70'
-                              : isInActiveWaqafSegment
-                                ? 'bg-amber-100/95 dark:bg-amber-900/50 ring-1 ring-amber-400/70'
-                                : 'hover:bg-emerald-50/60 dark:hover:bg-emerald-950/40'
+                            markerVis.isPendingStart
+                              ? 'bg-amber-500 text-white ring-2 ring-amber-700'
+                              : isSelectedWord
+                                ? 'ring-2 ring-emerald-600/80 bg-emerald-50/90 dark:bg-emerald-950/70'
+                                : isInActiveWaqafSegment
+                                  ? 'bg-amber-100/95 dark:bg-amber-900/50 ring-1 ring-amber-400/70'
+                                  : markerVis.coveringIdx >= 0
+                                    ? MARKER_WORD_STYLES[markerVis.coveringIdx % MARKER_WORD_STYLES.length]
+                                    : 'hover:bg-emerald-50/60 dark:hover:bg-emerald-950/40'
                           } ${
                             hidden ? 'text-transparent bg-stone-300/70 dark:bg-stone-700/70' : ''
                           }`}
                         >
+                          {markerVis.badge && !hidden && (
+                            <span
+                              dir="ltr"
+                              className="font-sans text-[9px] font-bold leading-none mb-0.5 opacity-90"
+                            >
+                              {markerVis.badge}
+                            </span>
+                          )}
                           <span>{word.text_uthmani}</span>
                           {showMeaningUnderWord && word.translation?.text && (
                             <span
@@ -1407,6 +1680,7 @@ export const MushafView: React.FC<MushafViewProps> = ({
                           activeWordRange?.verseKey === verse.verse_key &&
                           wordPosition >= activeWordRange.startWordPos &&
                           wordPosition <= activeWordRange.endWordPos;
+                        const markerVis = getWordMarkerVisual(verse.verse_key, wordPosition);
 
                         return (
                           <button
@@ -1416,13 +1690,25 @@ export const MushafView: React.FC<MushafViewProps> = ({
                             className={`inline-flex flex-col items-center rounded-lg px-1.5 py-0.5 transition-colors ${
                               hidden
                                 ? 'bg-stone-200/80 dark:bg-stone-800 text-transparent select-none hover:bg-stone-300/80'
-                                : isSelectedWord
-                                  ? 'ring-2 ring-emerald-600/80 bg-emerald-50/90 dark:bg-emerald-950/70'
-                                  : isInActiveWaqafSegment
-                                    ? 'bg-amber-100/95 dark:bg-amber-900/50 ring-1 ring-amber-400/70'
-                                    : 'hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
+                                : markerVis.isPendingStart
+                                  ? 'bg-amber-500 text-white ring-2 ring-amber-700'
+                                  : isSelectedWord
+                                    ? 'ring-2 ring-emerald-600/80 bg-emerald-50/90 dark:bg-emerald-950/70'
+                                    : isInActiveWaqafSegment
+                                      ? 'bg-amber-100/95 dark:bg-amber-900/50 ring-1 ring-amber-400/70'
+                                      : markerVis.coveringIdx >= 0
+                                        ? MARKER_WORD_STYLES[markerVis.coveringIdx % MARKER_WORD_STYLES.length]
+                                        : 'hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
                             }`}
                           >
+                            {markerVis.badge && !hidden && (
+                              <span
+                                dir="ltr"
+                                className="font-sans text-[9px] font-bold leading-none mb-0.5 opacity-90"
+                              >
+                                {markerVis.badge}
+                              </span>
+                            )}
                             <span>{word.text_uthmani}</span>
                             {(prefs.showWordMeaningInline || meaningFocusMode) && !hidden && word.translation?.text && (
                               <span
@@ -1436,6 +1722,65 @@ export const MushafView: React.FC<MushafViewProps> = ({
                         );
                       })}
                     </div>
+
+                    {/* Per-Verse Custom Multi-Marker Strip (Pilihan 1, Pilihan 2, Pilihan 3...) */}
+                    {getVerseCustomMarkers(verse.verse_key).length > 0 && (() => {
+                      const verseMarkers = getVerseCustomMarkers(verse.verse_key);
+                      return (
+                        <div className="mt-4 pt-3 border-t border-stone-200/80 dark:border-stone-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {verseMarkers.map((m, idx) => (
+                              <span
+                                key={m.id}
+                                className={`inline-flex items-center rounded-lg border text-[11px] overflow-hidden ${
+                                  MARKER_CHIP_STYLES[idx % MARKER_CHIP_STYLES.length]
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => onPlayCustomMarkerSequence?.(verse, verseMarkers, idx)}
+                                  className="px-2 py-1 font-semibold hover:opacity-80"
+                                  title={`Putar mulai Pilihan ${idx + 1} sampai Pilihan ${verseMarkers.length} tanpa mengulang tanda sebelumnya`}
+                                >
+                                  Pilihan {idx + 1} (Kata {m.startWordPos}–{m.endWordPos})
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateVerseCustomMarkers(
+                                      verse.verse_key,
+                                      verseMarkers.filter((item) => item.id !== m.id),
+                                    )
+                                  }
+                                  aria-label={`Hapus Pilihan ${idx + 1}`}
+                                  className="px-1.5 py-1 hover:text-red-600"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onPlayCustomMarkerSequence?.(verse, verseMarkers, 0)}
+                              className="min-h-[34px] px-3 rounded-lg bg-emerald-800 text-white text-[11px] font-semibold hover:bg-emerald-900 flex items-center gap-1.5"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                              Putar Pilihan 1–{verseMarkers.length} (
+                              {waqafRepeatCount === 0 ? '∞' : `${waqafRepeatCount}×`})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateVerseCustomMarkers(verse.verse_key, [])}
+                              className="min-h-[34px] px-2 rounded-lg text-[11px] text-stone-500 hover:text-red-600"
+                            >
+                              Hapus Semua
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {/* Word-by-word progressive reveal button */}
                     {memoMode === 'word_by_word' && (
@@ -1620,22 +1965,76 @@ export const MushafView: React.FC<MushafViewProps> = ({
                 )}
               </div>
             )}
-            {onPlayCustomWordSegment && (
-              <button
-                type="button"
-                onClick={() => {
-                  const targetVerse = selectedWord.verse;
-                  const targetPos = selectedWord.wordPosition;
-                  stopWordAudio();
-                  setSelectedWord(null);
-                  onPlayCustomWordSegment(targetVerse, 1, targetPos);
-                }}
-                className="w-full min-h-[42px] rounded-xl border border-emerald-700/40 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 text-xs font-semibold flex items-center justify-center gap-2 hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
-              >
-                <Repeat className="w-4 h-4" />
-                Ulangi Ayat Sampai Kata Ini (Tikrar)
-              </button>
-            )}
+            {(onPlayCustomMarkerSequence || onPlayCustomWordSegment) && (() => {
+              const targetVerse = selectedWord.verse;
+              const targetPos = selectedWord.wordPosition;
+              const existing = getVerseCustomMarkers(targetVerse.verse_key);
+              const nextNum = existing.length + 1;
+              const hasPendingSameVerse = pendingCustomStart?.verseKey === targetVerse.verse_key;
+
+              return (
+                <div className="space-y-2 pt-1 border-t border-stone-200 dark:border-stone-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopWordAudio();
+                      setPendingCustomStart({
+                        verseKey: targetVerse.verse_key,
+                        verseNumber: targetVerse.verse_number,
+                        wordPos: targetPos,
+                        wordText: selectedWord.word.text_uthmani,
+                      });
+                      if (!isCustomWaqafMode) {
+                        onUpdatePrefs({
+                          defaultTikrar: {...prefs.defaultTikrar, waqafMode: 'custom'},
+                        });
+                      }
+                      setIsMarkingCustomMode(true);
+                      setSelectedWord(null);
+                      showToast(
+                        `Mulai Pilihan #${nextNum} di Kata ${targetPos}. Sekarang ketuk kata tempat BERHENTI pada ayat ini.`,
+                      );
+                    }}
+                    className="w-full min-h-[40px] rounded-xl border border-amber-600/40 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs font-semibold flex items-center justify-center gap-2 hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                  >
+                    <Repeat className="w-4 h-4" />
+                    Jadikan Titik Mulai Pilihan #{nextNum}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const startPos = hasPendingSameVerse
+                        ? Math.min(pendingCustomStart!.wordPos, targetPos)
+                        : 1;
+                      const endPos = hasPendingSameVerse
+                        ? Math.max(pendingCustomStart!.wordPos, targetPos)
+                        : targetPos;
+                      const newMarker: CustomTikrarMarker = {
+                        id: `cm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        startWordPos: startPos,
+                        endWordPos: endPos,
+                      };
+                      const nextList = [...existing, newMarker];
+                      updateVerseCustomMarkers(targetVerse.verse_key, nextList);
+                      setPendingCustomStart(null);
+                      stopWordAudio();
+                      setSelectedWord(null);
+                      if (onPlayCustomMarkerSequence) {
+                        onPlayCustomMarkerSequence(targetVerse, nextList, nextList.length - 1);
+                      } else {
+                        onPlayCustomWordSegment?.(targetVerse, startPos, endPos);
+                      }
+                    }}
+                    className="w-full min-h-[42px] rounded-xl border border-emerald-700/40 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 text-xs font-semibold flex items-center justify-center gap-2 hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
+                  >
+                    <Repeat className="w-4 h-4" />
+                    {hasPendingSameVerse
+                      ? `Tandai Berhenti Pilihan #${nextNum} (Kata ${Math.min(pendingCustomStart!.wordPos, targetPos)}–${Math.max(pendingCustomStart!.wordPos, targetPos)})`
+                      : `Tandai Berhenti Pilihan #${nextNum} (Kata 1–${targetPos})`}
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

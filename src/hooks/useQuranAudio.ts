@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {buildVerseAudioUrl, getReciterById} from '../data/reciters';
-import {buildTikrarQueue, type TikrarStep} from '../services/audioEngine';
+import {buildCustomMarkerSequenceQueue, buildTikrarQueue, type TikrarStep} from '../services/audioEngine';
 import {getBundledStarterAudioUrl} from '../services/offlinePackService';
 import {getCachedAudioUrl, getSurahById} from '../services/quranApi';
 import {
@@ -9,7 +9,7 @@ import {
   resolveVerseWordTimings,
   type VerseWordTimings,
 } from '../services/waqafTiming';
-import type {TikrarConfig, Verse} from '../types/quran';
+import type {CustomTikrarMarker, TikrarConfig, Verse} from '../types/quran';
 
 export interface ActiveWordRange {
   verseKey: string;
@@ -448,8 +448,11 @@ export function useQuranAudio(reciterId: string, tikrarConfig: TikrarConfig) {
     if (!currentStep) return;
 
     const triggerNext = () => {
-      // Unlimited single-waqaf repeat
-      if ((cfg.waqafRepeat ?? 3) === 0 && currentStep.phase === 'per_waqaf') {
+      // Unlimited single-waqaf / single custom-marker repeat
+      if (
+        (cfg.waqafRepeat ?? 3) === 0 &&
+        (currentStep.phase === 'per_waqaf' || currentStep.phase === 'per_custom_marker')
+      ) {
         void playStep(cur);
         return;
       }
@@ -558,6 +561,30 @@ export function useQuranAudio(reciterId: string, tikrarConfig: TikrarConfig) {
       playVerses([verse], verse.verse_key);
     },
     [playVerses],
+  );
+
+  /**
+   * Plays a user-defined ordered list of custom markers inside a verse:
+   * Pilihan 1 (×N) -> Pilihan 2 (×N) -> Pilihan 3 (×N) ... without repeating earlier markers.
+   */
+  const playCustomMarkerSequence = useCallback(
+    (verse: Verse, markers: CustomTikrarMarker[], startMarkerIdx = 0) => {
+      if (markers.length === 0) return;
+      customLoopRef.current = null;
+      versesRef.current = [verse];
+      const cfg = configRef.current;
+      const queue = buildCustomMarkerSequenceQueue(verse, markers, cfg);
+      if (queue.length === 0) return;
+      queueRef.current = queue;
+
+      const targetMarkerNum = Math.max(1, Math.min(markers.length, startMarkerIdx + 1));
+      const found = queue.findIndex((st) => st.waqafSegmentIndex === targetMarkerNum);
+      const startIdx = found >= 0 ? found : 0;
+
+      setState((s) => ({...s, queue, totalSteps: queue.length, customLoop: null}));
+      void playStep(startIdx);
+    },
+    [playStep],
   );
 
   /**
@@ -887,6 +914,7 @@ export function useQuranAudio(reciterId: string, tikrarConfig: TikrarConfig) {
     state,
     playVerses,
     playSingleVerse,
+    playCustomMarkerSequence,
     playCustomWordSegment,
     setCustomStartNow,
     setCustomStopNow,
