@@ -142,8 +142,10 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
   const [showMadGuide, setShowMadGuide] = useState(true);
   const [tasmiState, setTasmiState] = useState<TasmiSessionState>(() => createInitialTasmiState([]));
   const [isRecording, setIsRecording] = useState(false);
+  const [isStartingMic, setIsStartingMic] = useState(false);
   const [isTranscribingAudio, setIsTranscribingAudio] = useState(false);
   const [isStoppingSession, setIsStoppingSession] = useState(false);
+  const [emptyAudioHint, setEmptyAudioHint] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [silentSeconds, setSilentSeconds] = useState(0);
   const [lastSpokenPreview, setLastSpokenPreview] = useState('');
@@ -564,9 +566,11 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
     keepExistingProgress = false,
     overrideMode?: TasmiEngineMode,
   ) => {
+    if (isStartingMic) return;
     const mode = overrideMode ?? tasmiEngineMode;
     setTasmiError(null);
     setSuggestFallbackToUniversal(false);
+    setEmptyAudioHint(false);
     setTasmiSummary(null);
     setLastSpokenPreview('');
     setFirstLetterHintIdx(null);
@@ -634,11 +638,16 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
       return;
     }
 
-    // Universal Mobile Mode: single shared MediaStream (MediaRecorder + VAD, zero mic conflict)
+    // Universal Mobile Mode: unlock AudioContext SYNCHRONOUSLY inside user tap before any await!
+    universalProviderRef.current.prepareFromUserGesture();
+    setIsStartingMic(true);
+
     void (async () => {
       try {
         await universalProviderRef.current.start({
           onTranscript: (transcript, conf) => {
+            setTasmiError(null);
+            setEmptyAudioHint(false);
             const committed = applySpokenTokensToSession(
               committedStateRef.current,
               transcript,
@@ -659,6 +668,9 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
           onError: (errMsg) => {
             setTasmiError(errMsg);
           },
+          onEmptyAudioHint: (show) => {
+            setEmptyAudioHint(show);
+          },
         });
         setIsRecording(true);
       } catch (err) {
@@ -670,6 +682,8 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
             ? err.message
             : 'Izin mikrofon ditolak atau tidak tersedia pada perangkat ini.',
         );
+      } finally {
+        setIsStartingMic(false);
       }
     })();
   };
@@ -1327,8 +1341,9 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
                       {hasProgress && (
                         <button
                           type="button"
+                          disabled={isStartingMic}
                           onClick={() => startTasmiSession(true)}
-                          className="min-h-[46px] px-4 rounded-xl border border-emerald-700 text-emerald-800 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center gap-2"
+                          className="min-h-[46px] px-4 rounded-xl border border-emerald-700 text-emerald-800 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center gap-2 disabled:opacity-50"
                         >
                           <Mic className="w-4 h-4" />
                           Lanjut / Perbaiki dari Kursor
@@ -1337,11 +1352,19 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
                       <button
                         type="button"
                         onClick={() => startTasmiSession(false)}
-                        disabled={tasmiLoading || tasmiAlignment.words.length === 0}
+                        disabled={tasmiLoading || isStartingMic || tasmiAlignment.words.length === 0}
                         className="min-h-[46px] px-5 rounded-xl bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 flex items-center gap-2 disabled:opacity-50"
                       >
-                        <Mic className="w-4 h-4" />
-                        {hasProgress ? 'Mulai Ulang dari Awal' : "Aktifkan Mikrofon & Mulai Tasmi'"}
+                        {isStartingMic ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Mic className="w-4 h-4" />
+                        )}
+                        {isStartingMic
+                          ? 'Membuka Mikrofon...'
+                          : hasProgress
+                            ? 'Mulai Ulang dari Awal'
+                            : "Aktifkan Mikrofon & Mulai Tasmi'"}
                       </button>
                     </>
                   ) : (
@@ -1438,6 +1461,26 @@ export const LatihanView: React.FC<LatihanViewProps> = ({
                     Beralih ke Mode Universal (Semua HP)
                   </button>
                 )}
+                {tasmiEngineMode === 'universal' && webSpeechSupported && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      universalProviderRef.current.abort();
+                      setIsRecording(false);
+                      setTasmiEngineMode('web_speech');
+                      startTasmiSession(hasProgress, 'web_speech');
+                    }}
+                    className="min-h-[36px] px-3.5 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 shrink-0"
+                  >
+                    Coba Web Speech Langsung
+                  </button>
+                )}
+              </div>
+            )}
+
+            {emptyAudioHint && isRecording && !tasmiError && (
+              <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                Suara belum tertangkap jelas — dekatkan mikrofon HP, baca dengan suara lebih lantang, lalu beri jeda 1 detik atau ketuk &ldquo;Periksa Bacaan Sekarang&rdquo;.
               </div>
             )}
 

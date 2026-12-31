@@ -19,6 +19,7 @@ import {useQuranAudio} from './hooks/useQuranAudio';
 import {setOfflineMemoryProfile} from './services/offlinePackService';
 import {ensureSeedVersesCached, getSurahById} from './services/quranApi';
 import {getTodayISO} from './services/spacedRepetition';
+import {detectDeviceEnvironment, trackAppEvent} from './services/usageTracker';
 import type {
   MainTab,
   MemorizationMode,
@@ -110,7 +111,7 @@ export default function App() {
   const [tikrarModalOpen, setTikrarModalOpen] = useState(false);
   const [focusInfaqNonce, setFocusInfaqNonce] = useState(0);
   const [profileSubTab, setProfileSubTab] = useState<{
-    tab: 'settings' | 'offline' | 'history';
+    tab: 'settings' | 'offline' | 'history' | 'owner';
     nonce: number;
   }>({tab: 'settings', nonce: 0});
 
@@ -128,8 +129,28 @@ export default function App() {
             mode: loaded.lastRead!.mode,
           }));
         }
+        const env = detectDeviceEnvironment();
+        void trackAppEvent({
+          eventType: 'app_open',
+          detail: env.isStandalone
+            ? 'Membuka Aplikasi Terinstal (PWA)'
+            : 'Membuka Aplikasi via Browser',
+          locationLabel: loaded.prayerLocation?.label,
+          language: loaded.language,
+        });
       })
       .finally(() => setPrefsReady(true));
+
+    // Allow owner direct entry via #admin or ?admin=1
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (window.location.hash === '#admin' || params.get('admin') === '1') {
+        setProfileSubTab({tab: 'owner', nonce: 1});
+        setActiveTab('profile');
+      }
+    } catch {
+      // ignore
+    }
   }, []);
 
   // Apply Eye-Comfort Theme (7 palettes), Mode Ringan (auto/on/off), & RTL language direction to <html>

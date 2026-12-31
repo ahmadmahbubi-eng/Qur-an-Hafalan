@@ -5,6 +5,7 @@ import {
   Download,
   HardDrive,
   History,
+  Lock,
   Settings2,
   ShieldCheck,
   Trash2,
@@ -19,6 +20,7 @@ import {
   type IntegrityCheckResult,
   verifyDatasetIntegrity,
 } from '../services/quranApi';
+import {trackAppEvent} from '../services/usageTracker';
 import type {AppLanguage, UserPreferences} from '../types/quran';
 import {PWAInstallButton} from './PWAInstallButton';
 import {ThemeSwatchPicker} from './ThemeSwatchPicker';
@@ -29,13 +31,16 @@ const AppHistorySection = lazy(() =>
 const OfflineCenterSection = lazy(() =>
   import('./OfflineCenterSection').then((m) => ({default: m.OfflineCenterSection})),
 );
+const OwnerAnalyticsPanel = lazy(() =>
+  import('./OwnerAnalyticsPanel').then((m) => ({default: m.OwnerAnalyticsPanel})),
+);
 
 interface ProfileViewProps {
   prefs: UserPreferences;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
   onResetAllData: () => void;
   onOpenMushaf: () => void;
-  initialSubTab?: 'settings' | 'offline' | 'history';
+  initialSubTab?: 'settings' | 'offline' | 'history' | 'owner';
   subTabNonce?: number;
 }
 
@@ -53,7 +58,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   initialSubTab = 'settings',
   subTabNonce = 0,
 }) => {
-  const [subTab, setSubTab] = useState<'settings' | 'offline' | 'history'>(initialSubTab);
+  const [subTab, setSubTab] = useState<'settings' | 'offline' | 'history' | 'owner'>(initialSubTab);
 
   useEffect(() => {
     setSubTab(initialSubTab);
@@ -88,6 +93,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     a.download = `quran-hafalan-para-sahabat-backup-${new Date().toISOString().split('T')[0]}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    void trackAppEvent({
+      eventType: 'offline_download',
+      detail: 'Ekspor Cadangan Data Hafalan (JSON)',
+      locationLabel: prefs.prayerLocation?.label,
+      language: prefs.language,
+    });
     setStatusMessage('Cadangan data lokal berhasil diekspor ke berkas JSON.');
   };
 
@@ -113,14 +124,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               ? 'Riwayat Aplikasi & Infaq Pondok'
               : subTab === 'offline'
                 ? 'Pusat Unduhan Offline Penuh'
-                : 'Profil, Pengaturan & Sumber Data'}
+                : subTab === 'owner'
+                  ? 'Panel Pemilik Aplikasi'
+                  : 'Profil, Pengaturan & Sumber Data'}
           </h1>
           <p className="text-sm text-stone-500 dark:text-stone-400 mt-0.5">
             {subTab === 'history'
               ? "Identitas resmi QUR'AN HAFALAN PARA SAHABAT, perancang aplikasi, motivasi, dan infaq pondok."
               : subTab === 'offline'
                 ? "Al-Qur'an 30 Juz & Tafsir Al-Jalalain sudah siap offline bawaan; kelola unduhan audio & kitab lainnya."
-                : 'Seluruh preferensi dan progres hafalan disimpan lokal di perangkat Anda (Local-First).'}
+                : subTab === 'owner'
+                  ? 'Pemantauan statistik pengunjung & unduhan khusus untuk akun pemilik aplikasi.'
+                  : 'Seluruh preferensi dan progres hafalan disimpan lokal di perangkat Anda (Local-First).'}
           </p>
         </div>
 
@@ -161,6 +176,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <History className="w-3.5 h-3.5" />
             <span>Riwayat &amp; Infaq</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('owner')}
+            className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              subTab === 'owner'
+                ? 'bg-emerald-800 text-white dark:bg-emerald-700'
+                : 'text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100'
+            }`}
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>Pemilik</span>
+          </button>
         </div>
       </div>
 
@@ -171,6 +198,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       ) : subTab === 'offline' ? (
         <Suspense fallback={<div className="py-12 text-center text-xs text-stone-500">Memuat pusat offline...</div>}>
           <OfflineCenterSection prefs={prefs} onStorageChanged={refreshStorage} />
+        </Suspense>
+      ) : subTab === 'owner' ? (
+        <Suspense fallback={<div className="py-12 text-center text-xs text-stone-500">Memuat panel pemilik...</div>}>
+          <OwnerAnalyticsPanel locationLabel={prefs.prayerLocation?.label} />
         </Suspense>
       ) : (
         <>

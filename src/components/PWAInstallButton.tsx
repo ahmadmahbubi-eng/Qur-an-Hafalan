@@ -3,6 +3,7 @@ import {Download, Share, WifiOff, X} from 'lucide-react';
 import {tr} from '../data/i18n';
 import {useOnlineStatus} from '../hooks/useOnlineStatus';
 import {usePWAInstall} from '../hooks/usePWAInstall';
+import {trackAppEvent} from '../services/usageTracker';
 import type {AppLanguage} from '../types/quran';
 
 interface PWAInstallButtonProps {
@@ -21,6 +22,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({language, var
       await install();
     } else {
       setShowGuide(true);
+      void trackAppEvent({
+        eventType: 'install_guide',
+        detail: isIOS ? 'Membuka Panduan Instal iOS/Safari' : 'Membuka Panduan Instal Aplikasi',
+        language,
+      });
     }
   };
 

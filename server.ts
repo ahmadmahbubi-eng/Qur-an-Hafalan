@@ -253,6 +253,9 @@ async function startServer() {
 
   // Universal mobile Arabic Qur'an recitation transcription route (works on all Android & iOS phones)
   const ALLOWED_AUDIO_MIMES = new Set([
+    'audio/wav',
+    'audio/x-wav',
+    'audio/wave',
     'audio/webm',
     'audio/mp4',
     'audio/m4a',
@@ -261,8 +264,21 @@ async function startServer() {
     'audio/mpeg',
     'audio/mp3',
     'audio/ogg',
-    'audio/wav',
   ]);
+
+  const TASMI_TRANSCRIBE_PROMPT =
+    "Transcribe this Arabic Qur'an recitation strictly and literally word-for-word in standard Arabic script (not Urdu/Farsi letters). Output ONLY the exact Arabic words actually spoken in the recording. If there is only silence, breathing, or background noise with no Arabic speech, return an empty string. Never invent, complete, or correct missing words.";
+
+  function cleanArabicTranscript(raw: string): string {
+    return raw
+      .replace(/[\u06CC\u06D2\u06D3]/g, 'ي')
+      .replace(/[\u06C1\u06C2\u06C3\u06BE]/g, 'ه')
+      .replace(/[\u06A9\u06AA]/g, 'ك')
+      .replace(/\u06BA/g, 'ن')
+      .replace(/[^\u0600-\u06FF\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
 
   app.post(
     '/api/tasmi/transcribe',
@@ -275,8 +291,20 @@ async function startServer() {
       }
 
       const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
-      const rawMime = typeof body.mimeType === 'string' ? body.mimeType.split(';')[0].trim().toLowerCase() : 'audio/webm';
-      const cleanMime = ALLOWED_AUDIO_MIMES.has(rawMime) ? rawMime : 'audio/webm';
+      const rawMime =
+        typeof body.mimeType === 'string'
+          ? body.mimeType.split(';')[0].trim().toLowerCase()
+          : 'audio/wav';
+      const normalizedMime =
+        rawMime === 'audio/x-wav' || rawMime === 'audio/wave'
+          ? 'audio/wav'
+          : rawMime === 'audio/x-m4a' || rawMime === 'audio/m4a'
+            ? 'audio/mp4'
+            : rawMime === 'audio/mp3'
+              ? 'audio/mpeg'
+              : ALLOWED_AUDIO_MIMES.has(rawMime)
+                ? rawMime
+                : 'audio/wav';
 
       if (!audioBase64 || audioBase64.length < 100 || audioBase64.length > 5_500_000) {
         res.status(400).json({error: 'Rekaman suara terlalu pendek atau melebihi batas ukuran.'});
@@ -286,53 +314,70 @@ async function startServer() {
       const audioAi = getAudioGeminiClient();
       if (!audioAi) {
         res.status(503).json({
-          error: 'Layanan transkripsi suara server belum aktif. Gunakan Mode Web Speech atau periksa pengaturan API.',
+          error:
+            'Layanan transkripsi suara server belum aktif. Gunakan Mode Web Speech atau periksa pengaturan API.',
         });
         return;
       }
 
-      try {
-        const interaction = await audioAi.interactions.create({
-          model: 'gemini-3.5-transcribe',
-          input: [
-            {
-              type: 'audio',
-              data: audioBase64,
-              mime_type: cleanMime,
-            },
-            {
-              type: 'text',
-              text: "Transcribe this Arabic Qur'an recitation strictly and literally word-for-word in standard Arabic script (not Urdu/Farsi letters). Output ONLY the exact Arabic words actually spoken in the recording. If there is only silence or noise with no Arabic speech, return an empty string. Never invent, complete, or correct missing words.",
-            },
-          ],
-          store: false,
-        });
+      // Primary: gemini-3.5-flash-lite strictly obeys standard Arabic script instructions (prevents Bengali/Urdu script drift).
+      // Fallback: gemini-3.5-transcribe if flash-lite is temporarily unavailable.
+      const modelCandidates = ['gemini-3.5-flash-lite', 'gemini-3.5-transcribe'] as const;
+      let lastErr: unknown = null;
 
-        const transcript = (interaction.output_text || '')
-          .replace(/[\u06CC\u06D2\u06D3]/g, 'ي')
-          .replace(/[\u06C1\u06C2\u06C3\u06BE]/g, 'ه')
-          .replace(/[\u06A9\u06AA]/g, 'ك')
-          .replace(/\u06BA/g, 'ن')
-          .replace(/[^\u0600-\u06FF\s]/g, ' ')
-          .replace(/\s+/g, ' ')
-          .trim();
+      for (const modelName of modelCandidates) {
+        try {
+          const interaction = await audioAi.interactions.create({
+            model: modelName,
+            input: [
+              {
+                type: 'audio',
+                data: audioBase64,
+                mime_type: normalizedMime,
+              },
+              {
+                type: 'text',
+                text: TASMI_TRANSCRIBE_PROMPT,
+              },
+            ],
+            store: false,
+          });
 
-        res.json({transcript, confidence: transcript ? 0.9 : 0});
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Gagal mengenali bacaan audio.';
-        const status =
-          /429|RESOURCE_EXHAUSTED/i.test(message)
-            ? 429
-            : /403|PERMISSION_DENIED|API_KEY_INVALID/i.test(message)
-              ? 403
-              : 502;
-        res.status(status).json({
-          error:
-            status === 429
-              ? 'Batas sementara pengenalan suara tercapai. Tunggu beberapa detik lalu ulangi.'
-              : 'Gagal memproses rekaman suara saat ini. Pastikan koneksi internet stabil dan coba lagi.',
-        });
+          const rawOut = (interaction.output_text || '').trim();
+          const transcript = cleanArabicTranscript(rawOut);
+          // If a model drifted into non-Arabic script despite hearing speech, try the next candidate
+          if (rawOut.length > 0 && transcript.length === 0 && modelName !== modelCandidates[modelCandidates.length - 1]) {
+            continue;
+          }
+          res.json({
+            transcript,
+            confidence: transcript ? 0.92 : 0,
+            engine: modelName,
+          });
+          return;
+        } catch (err) {
+          lastErr = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(`[tasmi/transcribe] ${modelName} (${normalizedMime}) failed:`, msg);
+          // Only stop immediately on invalid API key; otherwise fall through to fallback model
+          if (/API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
+            break;
+          }
+        }
       }
+
+      const message = lastErr instanceof Error ? lastErr.message : 'Gagal mengenali bacaan audio.';
+      const status = /429|RESOURCE_EXHAUSTED/i.test(message)
+        ? 429
+        : /403|PERMISSION_DENIED|API_KEY_INVALID/i.test(message)
+          ? 403
+          : 502;
+      res.status(status).json({
+        error:
+          status === 429
+            ? 'Server pengenal suara sedang padat. Tunggu beberapa detik atau gunakan Mode Web Speech.'
+            : 'Gagal memproses rekaman suara saat ini. Pastikan koneksi internet stabil lalu coba lagi.',
+      });
     },
   );
 

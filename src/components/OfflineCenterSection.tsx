@@ -27,6 +27,7 @@ import {
   downloadWordByWordForJuz,
   SURAHS,
 } from '../services/quranApi';
+import {trackAppEvent} from '../services/usageTracker';
 import type {UserPreferences} from '../types/quran';
 import {PWAInstallButton} from './PWAInstallButton';
 
@@ -125,6 +126,13 @@ export const OfflineCenterSection: React.FC<OfflineCenterSectionProps> = ({
       const label =
         scope === 'all30' ? 'Audio Murattal 30 Juz Lengkap' : `Audio Murattal Juz ${targetJuz}`;
 
+      void trackAppEvent({
+        eventType: 'offline_download',
+        detail: `Unduh ${label}`,
+        locationLabel: prefs.prayerLocation?.label,
+        language: prefs.language,
+      });
+
       setActiveJob({title: label, done: 0, total: verseList.length, detail: 'Memulai unduhan...'});
       const res = await downloadAudioVerseListOffline(
         selectedReciterId,
@@ -163,6 +171,13 @@ export const OfflineCenterSection: React.FC<OfflineCenterSectionProps> = ({
       const book = VERIFIED_TAFSIRS.find((t) => t.id === selectedTafsirId) || VERIFIED_TAFSIRS[0];
       const verseKeys = Array.from({length: surah.verses_count}, (_, idx) => `${surah.id}:${idx + 1}`);
       const label = `${book.name} · QS. ${surah.name_simple}`;
+
+      void trackAppEvent({
+        eventType: 'offline_download',
+        detail: `Unduh Tafsir ${label}`,
+        locationLabel: prefs.prayerLocation?.label,
+        language: prefs.language,
+      });
 
       setActiveJob({title: label, done: 0, total: verseKeys.length, detail: 'Menyiapkan naskah kitab...'});
       const res = await downloadTafsirForVerseList(
@@ -210,6 +225,13 @@ export const OfflineCenterSection: React.FC<OfflineCenterSectionProps> = ({
       const label = all30
         ? 'Makna Per Kata & Baris Mushaf 30 Juz'
         : `Makna Per Kata & Baris Mushaf Juz ${selectedWbwJuz}`;
+
+      void trackAppEvent({
+        eventType: 'offline_download',
+        detail: `Unduh ${label}`,
+        locationLabel: prefs.prayerLocation?.label,
+        language: prefs.language,
+      });
 
       setActiveJob({title: label, done: 0, total: juzList.length, detail: 'Menghubungkan...'});
       let totalVerses = 0;

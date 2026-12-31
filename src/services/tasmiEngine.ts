@@ -72,8 +72,7 @@ export function isMediaRecorderSupported(): boolean {
   return (
     typeof window !== 'undefined' &&
     typeof navigator !== 'undefined' &&
-    Boolean(navigator.mediaDevices?.getUserMedia) &&
-    typeof MediaRecorder !== 'undefined'
+    Boolean(navigator.mediaDevices?.getUserMedia)
   );
 }
 
@@ -396,51 +395,185 @@ async function blobToBase64(blob: Blob): Promise<string> {
 }
 
 /**
- * Universal Mobile Audio Tasmi' Provider (Android Chrome, iOS Safari/PWA, Samsung Internet, Firefox, Desktop).
- * Uses ONE single getUserMedia MediaStream shared between MediaRecorder and WebAudio VAD (zero mic lock conflict!).
- * Automatically sends spoken audio chunks on natural pauses (~1.5s silence after speech) OR when user taps "Periksa Sekarang".
+ * Downsamples Float32 PCM chunks to a clean 16kHz mono 16-bit PCM WAV Blob.
+ * 100% immune to mobile MediaRecorder codec/container corruption (Android & iOS Safari/PWA).
+ */
+function encodePcmChunksToWav16k(chunks: Float32Array[], sourceSampleRate: number): Blob {
+  let totalLength = 0;
+  for (const c of chunks) totalLength += c.length;
+
+  const merged = new Float32Array(totalLength);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.length;
+  }
+
+  const targetRate = 16000;
+  let samples: Float32Array;
+  if (sourceSampleRate > targetRate + 100) {
+    const ratio = sourceSampleRate / targetRate;
+    const outLen = Math.max(1, Math.floor(merged.length / ratio));
+    samples = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const start = Math.floor(i * ratio);
+      const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
+      let sum = 0;
+      let count = 0;
+      for (let j = start; j < end; j++) {
+        sum += merged[j];
+        count += 1;
+      }
+      samples[i] = count > 0 ? sum / count : 0;
+    }
+  } else {
+    samples = merged;
+  }
+
+  const actualRate = sourceSampleRate > targetRate + 100 ? targetRate : Math.round(sourceSampleRate);
+  const dataByteLen = samples.length * 2;
+  const buffer = new ArrayBuffer(44 + dataByteLen);
+  const view = new DataView(buffer);
+
+  const writeStr = (pos: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(pos + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataByteLen, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // Linear PCM
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, actualRate, true);
+  view.setUint32(28, actualRate * 2, true); // Byte rate
+  view.setUint16(32, 2, true); // Block align
+  view.setUint16(34, 16, true); // 16-bit
+  writeStr(36, 'data');
+  view.setUint32(40, dataByteLen, true);
+
+  let byteOffset = 44;
+  for (let i = 0; i < samples.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(byteOffset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+    byteOffset += 2;
+  }
+
+  return new Blob([buffer], {type: 'audio/wav'});
+}
+
+/**
+ * Universal Mobile & Desktop Audio Tasmi' Provider (Android Chrome, iOS Safari/PWA, Samsung Internet, Firefox, Edge, Desktop).
+ * - Uses continuous zero-gap 16kHz mono PCM-WAV capture (never drops syllables, zero iOS/Android MediaRecorder header bugs!)
+ * - Unlocks AudioContext synchronously inside the user tap gesture (required on iOS Safari)
+ * - Adaptive ambient noise-floor VAD detects soft & loud Qur'an recitation cleanly
+ * - Delivers concurrent transcriptions in strict chronological recitation order
+ * - Falls back automatically to MediaRecorder if an exotic browser blocks PCM script processing
  */
 export class UniversalAudioTasmiProvider {
   private stream: MediaStream | null = null;
   private ctx: AudioContext | null = null;
-  private analyser: AnalyserNode | null = null;
-  private rafId: number | null = null;
-  private recorder: MediaRecorder | null = null;
-  private chunks: Blob[] = [];
-  private mimeType = 'audio/webm';
+  private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private processorNode: ScriptProcessorNode | null = null;
+  private silentGainNode: GainNode | null = null;
+  private monitorTimer: number | null = null;
+
+  // Continuous PCM buffer state
+  private pcmChunks: Float32Array[] = [];
+  private pcmTotalSamples = 0;
+  private sampleRate = 48000;
+  private pcmCallbackCount = 0;
+
+  // Fallback MediaRecorder state (only engaged if PCM node receives 0 callbacks)
+  private fallbackMode = false;
+  private fallbackRecorder: MediaRecorder | null = null;
+  private fallbackChunks: Blob[] = [];
+  private fallbackMime = 'audio/webm';
+  private fallbackRotating = false;
+
+  // Adaptive VAD & timing state
   private active = false;
-  private rotating = false;
-  private speechDetectedInSegment = false;
+  private noiseFloor = 0.006;
   private segmentStartedAt = 0;
   private lastSpeechAt = 0;
-  private lastRmsHighAt = 0;
+  private speechMsInSegment = 0;
+  private maxRmsInSegment = 0;
+  private hadSpeechInSegment = false;
+  private consecutiveEmptyTranscripts = 0;
+
+  // Network & ordered delivery queue
   private inFlightCount = 0;
+  private deliveryQueue: Promise<void> = Promise.resolve();
+  private activeFetchControllers = new Set<AbortController>();
+
   private callbacks: {
     onTranscript: (transcript: string, confidence: number) => void;
     onLevel: (level: number, isSpeaking: boolean, silentSeconds: number) => void;
     onProcessingChange: (processing: boolean) => void;
     onError: (message: string) => void;
+    onEmptyAudioHint?: (showHint: boolean) => void;
   } | null = null;
+
+  /**
+   * Call SYNCHRONOUSLY inside the user's button click handler BEFORE any `await`
+   * so iOS Safari & Android Chrome grant an unlocked AudioContext immediately.
+   */
+  prepareFromUserGesture(): void {
+    if (typeof window === 'undefined') return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    if (!this.ctx || this.ctx.state === 'closed') {
+      try {
+        this.ctx = new AudioCtx();
+      } catch {
+        this.ctx = null;
+      }
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+  }
 
   async start(callbacks: {
     onTranscript: (transcript: string, confidence: number) => void;
     onLevel: (level: number, isSpeaking: boolean, silentSeconds: number) => void;
     onProcessingChange: (processing: boolean) => void;
     onError: (message: string) => void;
+    onEmptyAudioHint?: (showHint: boolean) => void;
   }): Promise<void> {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error(
+        'Mode Universal membutuhkan koneksi internet untuk mengenali bacaan suara Arab. Hubungkan internet lalu coba lagi.',
+      );
+    }
+
     if (!isMediaRecorderSupported()) {
       throw new Error(
-        'Browser ini belum mendukung perekaman mikrofon (MediaRecorder). Pastikan menggunakan HTTPS dan browser modern.',
+        'Browser ini tidak mendukung akses mikrofon (getUserMedia). Pastikan halaman dibuka melalui HTTPS dan gunakan browser modern.',
       );
     }
 
     this.callbacks = callbacks;
     this.active = true;
+    this.fallbackMode = false;
+    this.pcmChunks = [];
+    this.pcmTotalSamples = 0;
+    this.pcmCallbackCount = 0;
     this.inFlightCount = 0;
+    this.consecutiveEmptyTranscripts = 0;
+    this.noiseFloor = 0.006;
+    this.deliveryQueue = Promise.resolve();
 
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: {
+          channelCount: 1,
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
@@ -451,120 +584,281 @@ export class UniversalAudioTasmiProvider {
       const name = err instanceof Error ? err.name : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         throw new Error(
-          'Izin mikrofon ditolak. Ketuk ikon gembok di bilah alamat browser HP Anda, izinkan Mikrofon, lalu coba lagi.',
+          'Izin mikrofon ditolak. Ketuk ikon gembok di bilah alamat browser HP Anda, izinkan Mikrofon, lalu muat ulang.',
         );
       }
       if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
         throw new Error('Mikrofon tidak ditemukan pada perangkat ini.');
       }
-      throw new Error('Gagal mengakses mikrofon HP. Pastikan tidak ada aplikasi lain yang sedang merekam.');
+      throw new Error(
+        'Gagal mengakses mikrofon HP. Pastikan tidak ada aplikasi perekam atau panggilan lain yang sedang aktif.',
+      );
     }
 
     const AudioCtx =
       window.AudioContext ||
-      (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
-    this.ctx = new AudioCtx();
-    if (this.ctx.state === 'suspended') {
-      try {
-        await this.ctx.resume();
-      } catch {
-        // ignore
+      (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext;
+
+    if (AudioCtx) {
+      if (!this.ctx || this.ctx.state === 'closed') {
+        this.ctx = new AudioCtx();
       }
+      if (this.ctx.state === 'suspended') {
+        try {
+          await this.ctx.resume();
+        } catch {
+          // ignore; fallback check below handles suspended context
+        }
+      }
+      this.sampleRate = this.ctx.sampleRate || 48000;
+      this.sourceNode = this.ctx.createMediaStreamSource(this.stream);
+      this.processorNode = this.ctx.createScriptProcessor(4096, 1, 1);
+      this.silentGainNode = this.ctx.createGain();
+      this.silentGainNode.gain.value = 0;
+
+      const now = Date.now();
+      this.segmentStartedAt = now;
+      this.lastSpeechAt = now;
+      this.speechMsInSegment = 0;
+      this.maxRmsInSegment = 0;
+      this.hadSpeechInSegment = false;
+
+      this.processorNode.onaudioprocess = (ev) => {
+        if (!this.active || this.fallbackMode) return;
+        this.pcmCallbackCount += 1;
+
+        const input = ev.inputBuffer.getChannelData(0);
+        const copy = new Float32Array(input.length);
+        copy.set(input);
+        this.pcmChunks.push(copy);
+        this.pcmTotalSamples += copy.length;
+
+        // Calculate exact frame RMS directly from live PCM samples
+        let sumSq = 0;
+        for (let i = 0; i < copy.length; i++) {
+          sumSq += copy[i] * copy[i];
+        }
+        const rms = Math.sqrt(sumSq / copy.length);
+        const frameMs = (copy.length / this.sampleRate) * 1000;
+        const ts = Date.now();
+
+        if (rms > this.maxRmsInSegment) {
+          this.maxRmsInSegment = rms;
+        }
+
+        const speechThreshold = Math.max(0.007, this.noiseFloor * 2.2);
+        const isSpeaking = rms > speechThreshold;
+
+        if (isSpeaking) {
+          this.hadSpeechInSegment = true;
+          this.lastSpeechAt = ts;
+          this.speechMsInSegment += frameMs;
+        } else if (rms > 0.0001) {
+          // Adapt smoothly to ambient room noise while silent
+          this.noiseFloor = Math.max(
+            0.0025,
+            Math.min(0.025, this.noiseFloor * 0.96 + rms * 0.04),
+          );
+        }
+
+        // Lively perceptual meter (sqrt scaling makes normal speech visually responsive)
+        const level = Math.min(100, Math.round(Math.sqrt(rms) * 260));
+        const silentSec = Math.floor(Math.max(0, ts - this.lastSpeechAt) / 1000);
+        this.callbacks?.onLevel(level, isSpeaking, silentSec);
+      };
+
+      this.sourceNode.connect(this.processorNode);
+      this.processorNode.connect(this.silentGainNode);
+      this.silentGainNode.connect(this.ctx.destination);
+    } else {
+      this.engageFallbackMediaRecorder();
     }
 
-    const source = this.ctx.createMediaStreamSource(this.stream);
-    this.analyser = this.ctx.createAnalyser();
-    this.analyser.fftSize = 512;
-    source.connect(this.analyser);
-
-    this.mimeType = pickSupportedRecorderMime();
-    this.startNewSegmentRecorder();
-
-    const data = new Uint8Array(this.analyser.fftSize);
-    this.lastSpeechAt = Date.now();
-    this.lastRmsHighAt = 0;
-
-    const tick = () => {
-      if (!this.active || !this.analyser) return;
-      this.analyser.getByteTimeDomainData(data);
-      let sum = 0;
-      for (let i = 0; i < data.length; i++) {
-        const v = (data[i] - 128) / 128;
-        sum += v * v;
-      }
-      const rms = Math.sqrt(sum / data.length);
-      const level = Math.min(100, Math.round(rms * 420));
-      const isSpeaking = rms > 0.022;
+    const startedAt = Date.now();
+    // Reliable 200ms timer (immune to mobile requestAnimationFrame throttling!)
+    this.monitorTimer = window.setInterval(() => {
+      if (!this.active) return;
       const now = Date.now();
 
-      if (isSpeaking) {
-        this.lastSpeechAt = now;
-        this.lastRmsHighAt = now;
-        this.speechDetectedInSegment = true;
+      // Auto-fallback to MediaRecorder if an exotic browser yields 0 PCM callbacks after 1.6s
+      if (!this.fallbackMode && this.pcmCallbackCount === 0 && now - startedAt > 1600) {
+        this.engageFallbackMediaRecorder();
+        return;
       }
 
+      if (this.fallbackMode) {
+        if (!this.fallbackRotating && now - this.segmentStartedAt >= 4500) {
+          void this.rotateFallbackSegment(true);
+        }
+        return;
+      }
+
+      const bufferedMs = (this.pcmTotalSamples / this.sampleRate) * 1000;
       const silentMs = now - this.lastSpeechAt;
-      const segmentMs = now - this.segmentStartedAt;
-      const silentSec = Math.floor(silentMs / 1000);
-      this.callbacks?.onLevel(level, isSpeaking, silentSec);
 
-      // Hands-free auto-send when reciter pauses naturally after speaking (~1.5s pause) OR hits 12s cap
-      const shouldAutoFlush =
-        !this.rotating &&
-        this.speechDetectedInSegment &&
-        ((silentMs >= 1500 && now - this.lastRmsHighAt >= 1400 && segmentMs >= 1400) ||
-          segmentMs >= 12000);
+      // 1. Natural pause after speaking (~1.1s pause)
+      const pauseTrigger =
+        this.hadSpeechInSegment && this.speechMsInSegment >= 350 && silentMs >= 1100;
+      // 2. Continuous reading without pausing (~5.2s rolling window, zero audio gap!)
+      const continuousTrigger = this.hadSpeechInSegment && bufferedMs >= 5200;
+      // 3. Soft voice safety net (if any faint audio >= 0.004 accumulated for 6s)
+      const softVoiceTrigger = bufferedMs >= 6000 && this.maxRmsInSegment >= 0.004;
 
-      if (shouldAutoFlush) {
-        void this.rotateAndTranscribeSegment(true);
+      if (pauseTrigger || continuousTrigger || softVoiceTrigger) {
+        this.sliceAndEnqueuePcm(false);
+      } else if (bufferedMs >= 8000 && !this.hadSpeechInSegment) {
+        // Trim pure silence buffer so memory stays near zero
+        this.resetPcmSegment();
       }
-
-      this.rafId = window.requestAnimationFrame(tick);
-    };
-
-    this.rafId = window.requestAnimationFrame(tick);
+    }, 200);
   }
 
-  private startNewSegmentRecorder(): void {
-    if (!this.stream || !this.active) return;
-    this.chunks = [];
-    this.speechDetectedInSegment = false;
+  private resetPcmSegment(): void {
+    this.pcmChunks = [];
+    this.pcmTotalSamples = 0;
     this.segmentStartedAt = Date.now();
+    this.speechMsInSegment = 0;
+    this.maxRmsInSegment = 0;
+    this.hadSpeechInSegment = false;
+  }
 
-    const options: MediaRecorderOptions = this.mimeType
-      ? {mimeType: this.mimeType, audioBitsPerSecond: 32000}
-      : {};
+  private sliceAndEnqueuePcm(force: boolean): void {
+    if (this.pcmChunks.length === 0 || this.pcmTotalSamples === 0) return;
+    const durationMs = (this.pcmTotalSamples / this.sampleRate) * 1000;
+    if (!force && durationMs < 350) return;
+    if (force && durationMs < 200) {
+      this.resetPcmSegment();
+      return;
+    }
+
+    const chunksToSend = this.pcmChunks;
+    const rate = this.sampleRate;
+    this.resetPcmSegment();
+
+    const wavBlob = encodePcmChunksToWav16k(chunksToSend, rate);
+    this.enqueueBlobTranscription(wavBlob, 'audio/wav');
+  }
+
+  private engageFallbackMediaRecorder(): void {
+    if (!this.stream || this.fallbackMode || typeof MediaRecorder === 'undefined') return;
+    this.fallbackMode = true;
+    this.fallbackMime = pickSupportedRecorderMime();
+    this.startFallbackRecorder();
+  }
+
+  private startFallbackRecorder(): void {
+    if (!this.stream || !this.active) return;
+    this.fallbackChunks = [];
+    this.segmentStartedAt = Date.now();
 
     let rec: MediaRecorder;
     try {
-      rec = new MediaRecorder(this.stream, options);
+      rec = this.fallbackMime
+        ? new MediaRecorder(this.stream, {mimeType: this.fallbackMime})
+        : new MediaRecorder(this.stream);
     } catch {
       rec = new MediaRecorder(this.stream);
     }
 
     rec.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) {
-        this.chunks.push(ev.data);
+        this.fallbackChunks.push(ev.data);
       }
     };
-
-    this.recorder = rec;
-    rec.start();
+    this.fallbackRecorder = rec;
+    try {
+      rec.start(250);
+    } catch {
+      rec.start();
+    }
   }
 
-  private async transcribeBlob(blob: Blob): Promise<void> {
-    if (blob.size < 1800) return; // Skip tiny silent clips
+  private async rotateFallbackSegment(restartAfter: boolean): Promise<void> {
+    const rec = this.fallbackRecorder;
+    if (!rec || rec.state === 'inactive' || this.fallbackRotating) {
+      if (restartAfter && this.active && (!rec || rec.state === 'inactive')) {
+        this.startFallbackRecorder();
+      }
+      return;
+    }
+
+    this.fallbackRotating = true;
+    const collected = this.fallbackChunks;
+
+    const blob = await new Promise<Blob | null>((resolve) => {
+      rec.onstop = () => {
+        if (collected.length === 0) {
+          resolve(null);
+          return;
+        }
+        resolve(new Blob(collected, {type: rec.mimeType || this.fallbackMime || 'audio/webm'}));
+      };
+      try {
+        rec.stop();
+      } catch {
+        resolve(null);
+      }
+    });
+
+    this.fallbackRecorder = null;
+    this.fallbackRotating = false;
+
+    if (restartAfter && this.active) {
+      this.startFallbackRecorder();
+    }
+
+    if (blob && blob.size >= 800) {
+      const mime = (blob.type || this.fallbackMime || 'audio/webm').split(';')[0].trim();
+      this.enqueueBlobTranscription(blob, mime);
+    }
+  }
+
+  private enqueueBlobTranscription(blob: Blob, mimeType: string): void {
     this.inFlightCount += 1;
     this.callbacks?.onProcessingChange(true);
 
+    // Start upload immediately, but deliver transcript in strict chronological order!
+    const requestPromise = this.uploadAudioBlob(blob, mimeType);
+
+    this.deliveryQueue = this.deliveryQueue
+      .then(async () => {
+        const result = await requestPromise;
+        if (result.error) {
+          this.callbacks?.onError(result.error);
+          return;
+        }
+        if (result.transcript) {
+          this.consecutiveEmptyTranscripts = 0;
+          this.callbacks?.onEmptyAudioHint?.(false);
+          this.callbacks?.onTranscript(result.transcript, result.confidence);
+        } else {
+          this.consecutiveEmptyTranscripts += 1;
+          if (this.consecutiveEmptyTranscripts >= 2) {
+            this.callbacks?.onEmptyAudioHint?.(true);
+          }
+        }
+      })
+      .finally(() => {
+        this.inFlightCount = Math.max(0, this.inFlightCount - 1);
+        this.callbacks?.onProcessingChange(this.inFlightCount > 0);
+      });
+  }
+
+  private async uploadAudioBlob(
+    blob: Blob,
+    mimeType: string,
+  ): Promise<{transcript: string; confidence: number; error?: string}> {
+    const controller = new AbortController();
+    this.activeFetchControllers.add(controller);
+    const timeoutId = window.setTimeout(() => controller.abort(), 18000);
+
     try {
       const audioBase64 = await blobToBase64(blob);
-      const mimeType = (blob.type || this.mimeType || 'audio/webm').split(';')[0].trim();
-
       const res = await fetch('/api/tasmi/transcribe', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({audioBase64, mimeType}),
+        signal: controller.signal,
       });
 
       const payload = (await res.json().catch(() => ({}))) as {
@@ -574,123 +868,124 @@ export class UniversalAudioTasmiProvider {
       };
 
       if (!res.ok) {
-        this.callbacks?.onError(
-          payload.error || 'Gagal mengenali rekaman suara. Periksa koneksi internet Anda.',
-        );
-        return;
+        return {
+          transcript: '',
+          confidence: 0,
+          error:
+            payload.error ||
+            `Gagal mengenali rekaman suara (HTTP ${res.status}). Periksa koneksi internet Anda.`,
+        };
       }
 
-      const transcript = (payload.transcript || '').trim();
-      if (transcript) {
-        this.callbacks?.onTranscript(transcript, payload.confidence || 0.9);
-      }
-    } catch {
-      this.callbacks?.onError(
-        'Koneksi ke layanan pengenalan suara terputus. Periksa jaringan internet HP Anda lalu coba lagi.',
-      );
-    } finally {
-      this.inFlightCount = Math.max(0, this.inFlightCount - 1);
-      this.callbacks?.onProcessingChange(this.inFlightCount > 0);
-    }
-  }
-
-  private async rotateAndTranscribeSegment(restartAfter: boolean): Promise<void> {
-    const rec = this.recorder;
-    if (!rec || rec.state === 'inactive' || this.rotating) {
-      if (restartAfter && this.active && (!rec || rec.state === 'inactive')) {
-        this.startNewSegmentRecorder();
-      }
-      return;
-    }
-
-    this.rotating = true;
-    const hadSpeech = this.speechDetectedInSegment;
-
-    const finishedBlob = await new Promise<Blob | null>((resolve) => {
-      const collected = this.chunks;
-      rec.onstop = () => {
-        if (collected.length === 0) {
-          resolve(null);
-          return;
-        }
-        resolve(new Blob(collected, {type: rec.mimeType || this.mimeType || 'audio/webm'}));
+      return {
+        transcript: (payload.transcript || '').trim(),
+        confidence: payload.confidence || 0.9,
       };
-      try {
-        rec.stop();
-      } catch {
-        resolve(null);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return {
+          transcript: '',
+          confidence: 0,
+          error: 'Koneksi terlalu lambat saat memeriksa rekaman suara. Silakan coba lagi.',
+        };
       }
-    });
-
-    this.recorder = null;
-    this.rotating = false;
-
-    if (restartAfter && this.active) {
-      this.startNewSegmentRecorder();
-    }
-
-    if (finishedBlob && (hadSpeech || !restartAfter)) {
-      await this.transcribeBlob(finishedBlob);
+      return {
+        transcript: '',
+        confidence: 0,
+        error:
+          'Koneksi ke layanan pengenalan suara terputus. Periksa jaringan internet HP Anda lalu coba lagi.',
+      };
+    } finally {
+      window.clearTimeout(timeoutId);
+      this.activeFetchControllers.delete(controller);
     }
   }
 
   /** Manually forces immediate evaluation of what the user just recited */
   async flushNow(): Promise<void> {
     if (!this.active) return;
-    this.speechDetectedInSegment = true;
-    await this.rotateAndTranscribeSegment(true);
+    if (this.fallbackMode) {
+      await this.rotateFallbackSegment(true);
+    } else {
+      this.sliceAndEnqueuePcm(true);
+    }
+    await this.deliveryQueue;
   }
 
-  /** Stops recording, flushes any remaining spoken words, and releases the phone mic cleanly */
+  /** Stops recording, flushes remaining speech, waits for final transcription, and releases mic */
   async stopAndFlush(): Promise<void> {
     this.active = false;
-    if (this.rafId !== null) {
-      window.cancelAnimationFrame(this.rafId);
-      this.rafId = null;
+    if (this.monitorTimer !== null) {
+      window.clearInterval(this.monitorTimer);
+      this.monitorTimer = null;
     }
 
-    await this.rotateAndTranscribeSegment(false);
+    if (this.fallbackMode) {
+      await this.rotateFallbackSegment(false);
+    } else {
+      this.sliceAndEnqueuePcm(true);
+    }
 
-    if (this.stream) {
-      for (const t of this.stream.getTracks()) {
-        t.stop();
-      }
-      this.stream = null;
-    }
-    if (this.ctx) {
-      void this.ctx.close();
-      this.ctx = null;
-    }
-    this.analyser = null;
+    this.releaseHardwareResources();
+    await this.deliveryQueue;
     this.callbacks?.onLevel(0, false, 0);
   }
 
   abort(): void {
     this.active = false;
-    if (this.rafId !== null) {
-      window.cancelAnimationFrame(this.rafId);
-      this.rafId = null;
+    if (this.monitorTimer !== null) {
+      window.clearInterval(this.monitorTimer);
+      this.monitorTimer = null;
     }
-    if (this.recorder && this.recorder.state !== 'inactive') {
+    for (const ctrl of this.activeFetchControllers) {
+      ctrl.abort();
+    }
+    this.activeFetchControllers.clear();
+
+    if (this.fallbackRecorder && this.fallbackRecorder.state !== 'inactive') {
       try {
-        this.recorder.onstop = null;
-        this.recorder.stop();
+        this.fallbackRecorder.onstop = null;
+        this.fallbackRecorder.stop();
       } catch {
         // ignore
       }
     }
-    this.recorder = null;
+    this.fallbackRecorder = null;
+    this.pcmChunks = [];
+    this.pcmTotalSamples = 0;
+    this.releaseHardwareResources();
+  }
+
+  private releaseHardwareResources(): void {
+    try {
+      this.processorNode?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      this.sourceNode?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      this.silentGainNode?.disconnect();
+    } catch {
+      // ignore
+    }
+    this.processorNode = null;
+    this.sourceNode = null;
+    this.silentGainNode = null;
+
     if (this.stream) {
       for (const t of this.stream.getTracks()) {
         t.stop();
       }
       this.stream = null;
     }
-    if (this.ctx) {
-      void this.ctx.close();
+    if (this.ctx && this.ctx.state !== 'closed') {
+      void this.ctx.close().catch(() => {});
       this.ctx = null;
     }
-    this.analyser = null;
   }
 }
 

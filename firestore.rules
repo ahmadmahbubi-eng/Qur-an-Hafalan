@@ -1,0 +1,226 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'ahmadmahbubi@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Blueprint: AppEvent
+    function isValidAppEvent(data) {
+      let requiredKeys = [
+        'visitorId',
+        'eventType',
+        'detail',
+        'deviceType',
+        'browser',
+        'isStandalone',
+        'locationLabel',
+        'timezone',
+        'language',
+        'createdAt'
+      ];
+      let allowedKeys = [
+        'visitorId',
+        'eventType',
+        'detail',
+        'deviceType',
+        'browser',
+        'isStandalone',
+        'locationLabel',
+        'timezone',
+        'language',
+        'createdAt',
+        'userUid',
+        'userEmail',
+        'userDisplayName'
+      ];
+      return data.keys().hasAll(requiredKeys) &&
+        data.keys().hasOnly(allowedKeys) &&
+        data.visitorId is string &&
+        data.visitorId.size() >= 6 &&
+        data.visitorId.size() <= 64 &&
+        data.visitorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.eventType is string &&
+        data.eventType in ['app_open', 'app_install', 'install_guide', 'offline_download'] &&
+        data.detail is string &&
+        data.detail.size() <= 160 &&
+        data.deviceType is string &&
+        data.deviceType.size() >= 1 &&
+        data.deviceType.size() <= 40 &&
+        data.browser is string &&
+        data.browser.size() >= 1 &&
+        data.browser.size() <= 40 &&
+        data.isStandalone is bool &&
+        data.locationLabel is string &&
+        data.locationLabel.size() <= 120 &&
+        data.timezone is string &&
+        data.timezone.size() <= 64 &&
+        data.language is string &&
+        data.language in ['id', 'en', 'ar'] &&
+        data.createdAt is timestamp &&
+        (!('userUid' in data) || (
+          isVerifiedUser() &&
+          data.userUid is string &&
+          data.userUid.size() >= 1 &&
+          data.userUid.size() <= 128 &&
+          data.userUid == request.auth.uid
+        )) &&
+        (!('userEmail' in data) || (
+          isVerifiedUser() &&
+          data.userEmail is string &&
+          data.userEmail.size() <= 160 &&
+          data.userEmail == request.auth.token.email
+        )) &&
+        (!('userDisplayName' in data) || (
+          data.userDisplayName is string &&
+          data.userDisplayName.size() <= 100
+        ));
+    }
+
+    // Validation Blueprint: VisitorProfile
+    function isValidVisitorProfile(data, userId) {
+      let allKeys = [
+        'uid',
+        'displayName',
+        'email',
+        'photoURL',
+        'visitorId',
+        'deviceType',
+        'browser',
+        'locationLabel',
+        'isInstalled',
+        'openCount',
+        'downloadCount',
+        'firstSeenAt',
+        'lastSeenAt'
+      ];
+      return data.keys().hasAll(allKeys) &&
+        data.keys().hasOnly(allKeys) &&
+        data.uid is string &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uid == userId &&
+        data.displayName is string &&
+        data.displayName.size() <= 100 &&
+        data.email is string &&
+        data.email.size() <= 160 &&
+        data.photoURL is string &&
+        data.photoURL.size() <= 500 &&
+        data.visitorId is string &&
+        data.visitorId.size() >= 6 &&
+        data.visitorId.size() <= 64 &&
+        data.visitorId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.deviceType is string &&
+        data.deviceType.size() >= 1 &&
+        data.deviceType.size() <= 40 &&
+        data.browser is string &&
+        data.browser.size() >= 1 &&
+        data.browser.size() <= 40 &&
+        data.locationLabel is string &&
+        data.locationLabel.size() <= 120 &&
+        data.isInstalled is bool &&
+        data.openCount is int &&
+        data.openCount >= 0 &&
+        data.openCount <= 1000000 &&
+        data.downloadCount is int &&
+        data.downloadCount >= 0 &&
+        data.downloadCount <= 1000000 &&
+        data.firstSeenAt is timestamp &&
+        data.lastSeenAt is timestamp;
+    }
+
+    // Collection 1: Append-only app open / install / offline download events
+    // STRICTLY readable & deletable ONLY by the verified app owner/admin.
+    match /app_events/{eventId} {
+      allow get: if isValidId(eventId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(eventId) &&
+        isValidAppEvent(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(eventId) && isAdmin();
+    }
+
+    // Collection 2: PII-isolated signed-in visitor profiles
+    // Readable strictly by the profile owner or verified app admin.
+    match /visitor_profiles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidVisitorProfile(incoming(), userId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().firstSeenAt == request.time &&
+        incoming().lastSeenAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidVisitorProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().firstSeenAt == existing().firstSeenAt &&
+        incoming().lastSeenAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'photoURL',
+              'visitorId',
+              'deviceType',
+              'browser',
+              'locationLabel',
+              'isInstalled',
+              'openCount',
+              'downloadCount',
+              'lastSeenAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Collection 3: Trusted admin registry (client writes strictly blocked)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+  }
+}
