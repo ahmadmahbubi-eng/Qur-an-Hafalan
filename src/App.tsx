@@ -375,8 +375,10 @@ export default function App() {
               initialMode={mushafTarget.mode}
               initialMemoMode={mushafTarget.memoMode}
               activePlayingVerseKey={audio.state.activeVerse?.verse_key || null}
+              activeWordRange={audio.state.activeWordRange}
               onPlayVerses={audio.playVerses}
               onPlaySingleVerse={audio.playSingleVerse}
+              onPlayCustomWordSegment={audio.playCustomWordSegment}
               onAddTargetFromVerse={handleAddTargetFromVerse}
               onOpenTasmiForRange={handleOpenTasmiForRange}
               onOpenTikrarSettings={() => setTikrarModalOpen(true)}
@@ -455,6 +457,10 @@ export default function App() {
         onPrev={audio.prev}
         onNext={audio.next}
         onSeek={audio.seek}
+        onSetCustomStartNow={audio.setCustomStartNow}
+        onSetCustomStopNow={audio.setCustomStopNow}
+        onPlayCustomWordSegment={audio.playCustomWordSegment}
+        onClearCustomLoop={audio.clearCustomLoop}
         externalModalOpen={tikrarModalOpen}
         onExternalModalClose={() => setTikrarModalOpen(false)}
       />

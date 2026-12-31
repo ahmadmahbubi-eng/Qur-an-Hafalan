@@ -1,10 +1,13 @@
 import React, {useEffect, useState} from 'react';
 import {
   BookmarkPlus,
+  Flag,
   Loader2,
   Pause,
   Play,
   Repeat,
+  RotateCcw,
+  Scissors,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
@@ -17,7 +20,8 @@ import {getReciterById, VERIFIED_RECITERS} from '../data/reciters';
 import {db} from '../db/sakitaDb';
 import type {AudioPlayerState} from '../hooks/useQuranAudio';
 import {getSurahById} from '../services/quranApi';
-import type {PauseMode, TikrarConfig, TikrarPreset} from '../types/quran';
+import {extractWaqafSegments, getActualWords} from '../services/waqafTiming';
+import type {PauseMode, TikrarConfig, TikrarPreset, Verse, WaqafRepeatMode} from '../types/quran';
 
 interface AudioTikrarBarProps {
   audioState: AudioPlayerState;
@@ -30,6 +34,10 @@ interface AudioTikrarBarProps {
   onPrev: () => void;
   onNext: () => void;
   onSeek: (sec: number) => void;
+  onSetCustomStartNow: () => void;
+  onSetCustomStopNow: () => void;
+  onPlayCustomWordSegment: (verse: Verse, startWordPos: number, endWordPos: number) => void;
+  onClearCustomLoop: () => void;
   externalModalOpen?: boolean;
   onExternalModalClose?: () => void;
 }
@@ -54,6 +62,10 @@ export const AudioTikrarBar: React.FC<AudioTikrarBarProps> = ({
   onPrev,
   onNext,
   onSeek,
+  onSetCustomStartNow,
+  onSetCustomStopNow,
+  onPlayCustomWordSegment,
+  onClearCustomLoop,
   externalModalOpen = false,
   onExternalModalClose,
 }) => {
@@ -67,14 +79,26 @@ export const AudioTikrarBar: React.FC<AudioTikrarBarProps> = ({
   const [presetName, setPresetName] = useState('');
   const [manualVerseRep, setManualVerseRep] = useState(String(tikrarConfig.verseRepeat));
   const [manualRangeRep, setManualRangeRep] = useState(String(tikrarConfig.rangeRepeat));
+  const [manualWaqafRep, setManualWaqafRep] = useState(String(tikrarConfig.waqafRepeat ?? 3));
   const [manualPause, setManualPause] = useState(String(tikrarConfig.pauseSeconds));
+  const [showWordStopPicker, setShowWordStopPicker] = useState(false);
+  const [customStartWord, setCustomStartWord] = useState<number>(1);
+
+  const waqafMode: WaqafRepeatMode = tikrarConfig.waqafMode || 'off';
+  const waqafRepeat = tikrarConfig.waqafRepeat ?? 3;
 
   useEffect(() => {
     db.tikrarPresets.orderBy('createdAt').reverse().toArray().then(setPresets).catch(() => {});
   }, [showTikrarModal]);
 
+  useEffect(() => {
+    setCustomStartWord(1);
+  }, [audioState.activeVerse?.verse_key]);
+
   const activeReciter = getReciterById(reciterId);
   const activeSurah = audioState.activeVerse ? getSurahById(audioState.activeVerse.surahId) : null;
+  const activeActualWords = audioState.activeVerse ? getActualWords(audioState.activeVerse) : [];
+  const activeWaqafSegments = audioState.activeVerse ? extractWaqafSegments(audioState.activeVerse) : [];
 
   const handleSavePreset = async () => {
     const trimmed = presetName.trim();
@@ -105,6 +129,143 @@ export const AudioTikrarBar: React.FC<AudioTikrarBarProps> = ({
             {audioState.error && (
               <div className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg px-3 py-1.5">
                 {audioState.error}
+              </div>
+            )}
+
+            {/* Custom User Stop / Waqaf Quick Strip (visible in Pilihan Pengguna mode or active A-B loop) */}
+            {(waqafMode === 'custom' || audioState.customLoop) && audioState.activeVerse && (
+              <div className="space-y-2 pb-1">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={onSetCustomStartNow}
+                      className="min-h-[30px] px-2.5 rounded-lg border border-emerald-700/40 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 font-medium flex items-center gap-1 hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
+                    >
+                      <Flag className="w-3 h-3" />
+                      Awal (A){audioState.customLoop ? `: ${formatTime(audioState.customLoop.startSec)}` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onSetCustomStopNow}
+                      className="min-h-[30px] px-2.5 rounded-lg bg-emerald-800 text-white font-medium flex items-center gap-1 hover:bg-emerald-900"
+                    >
+                      <Scissors className="w-3 h-3" />
+                      Berhenti &amp; Ulangi (B)
+                      {audioState.customLoop?.endSec != null ? `: ${formatTime(audioState.customLoop.endSec)}` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowWordStopPicker((v) => !v)}
+                      className={`min-h-[30px] px-2.5 rounded-lg border font-medium transition-colors ${
+                        showWordStopPicker
+                          ? 'border-emerald-700 bg-emerald-100 dark:bg-emerald-950/70 text-emerald-900 dark:text-emerald-200'
+                          : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
+                      }`}
+                    >
+                      {showWordStopPicker ? 'Tutup Pilih Kata' : 'Pilih Kata Berhenti'}
+                    </button>
+                  </div>
+                  {audioState.customLoop && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearCustomLoop();
+                        setCustomStartWord(1);
+                      }}
+                      className="min-h-[30px] px-2 rounded-lg text-stone-500 hover:text-red-700 dark:hover:text-red-300 flex items-center gap-1"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Reset
+                    </button>
+                  )}
+                </div>
+
+                {/* Inline Word / Waqaf Picker for Active Verse */}
+                {showWordStopPicker && activeActualWords.length > 0 && (
+                  <div className="rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50/90 dark:bg-stone-900/70 p-2.5 space-y-2 max-h-40 overflow-y-auto">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-600 dark:text-stone-400">
+                      <span>
+                        Ketuk kata tempat <strong>berhenti &amp; ulangi</strong> (Mulai dari kata ke-{customStartWord}):
+                      </span>
+                      {activeWaqafSegments.length > 1 && (
+                        <div className="flex flex-wrap gap-1">
+                          {activeWaqafSegments.map((seg) => (
+                            <button
+                              key={seg.index}
+                              type="button"
+                              onClick={() => {
+                                setCustomStartWord(seg.startWordPos);
+                                onPlayCustomWordSegment(audioState.activeVerse!, seg.startWordPos, seg.endWordPos);
+                              }}
+                              className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/70 text-emerald-900 dark:text-emerald-300 font-medium hover:bg-emerald-200"
+                            >
+                              Waqaf {seg.index}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div dir="rtl" className="flex flex-wrap gap-1.5 font-quran text-lg leading-loose">
+                      {activeActualWords.map((w, idx) => {
+                        const pos = idx + 1;
+                        const awr = audioState.activeWordRange;
+                        const isInRange =
+                          Boolean(awr) &&
+                          awr!.verseKey === audioState.activeVerse?.verse_key &&
+                          pos >= awr!.startWordPos &&
+                          pos <= awr!.endWordPos;
+                        const isStart = pos === customStartWord;
+                        return (
+                          <button
+                            key={w.id}
+                            type="button"
+                            onClick={() => {
+                              if (pos < customStartWord) {
+                                setCustomStartWord(pos);
+                                onPlayCustomWordSegment(audioState.activeVerse!, pos, customStartWord);
+                              } else {
+                                onPlayCustomWordSegment(audioState.activeVerse!, customStartWord, pos);
+                              }
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              setCustomStartWord(pos);
+                            }}
+                            title={`Ketuk untuk berhenti & ulangi sampai kata ke-${pos} (klik kanan untuk jadikan kata awal)`}
+                            className={`px-1.5 py-0.5 rounded-md transition-colors ${
+                              isInRange
+                                ? 'bg-emerald-800 text-white'
+                                : isStart
+                                  ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 ring-1 ring-amber-500/60'
+                                  : 'bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
+                            }`}
+                          >
+                            {w.text_uthmani}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-stone-500 dark:text-stone-400">
+                      <span>Tips: Pilih kata mulai di bawah jika ingin mulai dari tengah ayat.</span>
+                      <div className="flex items-center gap-1.5">
+                        <label htmlFor="custom-start-word-select">Kata awal:</label>
+                        <select
+                          id="custom-start-word-select"
+                          value={customStartWord}
+                          onChange={(e) => setCustomStartWord(Number(e.target.value) || 1)}
+                          className="rounded-md border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 px-1.5 py-0.5 text-[11px] font-sans"
+                        >
+                          {activeActualWords.map((w, idx) => (
+                            <option key={w.id} value={idx + 1}>
+                              Kata {idx + 1} ({w.text_uthmani})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -352,6 +513,117 @@ export const AudioTikrarBar: React.FC<AudioTikrarBarProps> = ({
                 </div>
               </div>
 
+              {/* Level 3: Per-Waqaf / Custom User Stop Repeat */}
+              <div className="pt-1">
+                <div className="flex items-center justify-between mb-2 gap-2">
+                  <span className="text-sm font-semibold text-stone-800 dark:text-stone-200">
+                    3. Pengulangan Sesuai Waqaf / Pilihan Pengguna
+                  </span>
+                  <span className="text-xs font-mono-num text-emerald-700 dark:text-emerald-400 shrink-0">
+                    {waqafMode === 'off'
+                      ? 'Nonaktif'
+                      : waqafMode === 'waqaf'
+                        ? `Per Waqaf · ${waqafRepeat === 0 ? '∞' : `${waqafRepeat}×`}`
+                        : `Pilihan · ${waqafRepeat === 0 ? '∞' : `${waqafRepeat}×`}`}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {[
+                    {
+                      id: 'off' as WaqafRepeatMode,
+                      label: 'Nonaktif (Akhir Ayat)',
+                    },
+                    {
+                      id: 'waqaf' as WaqafRepeatMode,
+                      label: 'Otomatis Per Waqaf',
+                    },
+                    {
+                      id: 'custom' as WaqafRepeatMode,
+                      label: 'Pilihan Pengguna',
+                    },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        onChangeTikrar({
+                          ...tikrarConfig,
+                          waqafMode: opt.id,
+                          waqafRepeat: tikrarConfig.waqafRepeat ?? 3,
+                        })
+                      }
+                      className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                        waqafMode === opt.id
+                          ? 'bg-emerald-800 text-white dark:bg-emerald-700'
+                          : 'bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-200 dark:hover:bg-stone-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <p className="mt-2 text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
+                  {waqafMode === 'off' &&
+                    'Memutar penuh hingga akhir ayat. Aktifkan "Otomatis Per Waqaf" atau "Pilihan Pengguna" untuk memudahkan anak-anak menghafal ayat panjang per potongan.'}
+                  {waqafMode === 'waqaf' &&
+                    'Setiap tanda waqaf (ۖ ۗ ۘ ۚ ۛ) pada ayat panjang otomatis langsung berhenti dan diulang sesuai jumlah tikrar, lalu dilanjutkan ke potongan berikutnya.'}
+                  {waqafMode === 'custom' &&
+                    'Pengguna bebas memilih sendiri titik berhenti & ulangi (A–B) pada pemutar audio atau langsung ketuk kata di Mushaf lalu pilih "Ulangi Ayat Sampai Kata Ini".'}
+                </p>
+
+                {waqafMode !== 'off' && (
+                  <div className="mt-3 space-y-2 rounded-xl bg-stone-50 dark:bg-stone-900/60 border border-stone-200/80 dark:border-stone-800 p-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-stone-700 dark:text-stone-300">
+                        Jumlah Tikrar Per Potongan Waqaf / Pilihan:
+                      </span>
+                      <span className="text-xs font-mono-num text-emerald-700 dark:text-emerald-400">
+                        {waqafRepeat === 0 ? 'Tanpa Batas' : `${waqafRepeat} kali`}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {REPEAT_OPTIONS.map((num) => (
+                        <button
+                          key={num}
+                          type="button"
+                          onClick={() => {
+                            onChangeTikrar({...tikrarConfig, waqafRepeat: num});
+                            setManualWaqafRep(String(num));
+                          }}
+                          className={`min-h-[36px] px-2.5 rounded-lg text-xs font-medium transition-colors ${
+                            waqafRepeat === num
+                              ? 'bg-emerald-800 text-white dark:bg-emerald-700'
+                              : 'bg-white dark:bg-stone-800 border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-700'
+                          }`}
+                        >
+                          {num === 0 ? '∞ Tanpa Batas' : `${num}×`}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <label htmlFor="manual-w-rep" className="text-xs text-stone-500 dark:text-stone-400">
+                        Jumlah manual:
+                      </label>
+                      <input
+                        id="manual-w-rep"
+                        type="number"
+                        min={1}
+                        max={200}
+                        value={manualWaqafRep}
+                        onChange={(e) => {
+                          setManualWaqafRep(e.target.value);
+                          const v = parseInt(e.target.value, 10);
+                          if (v >= 1 && v <= 200) onChangeTikrar({...tikrarConfig, waqafRepeat: v});
+                        }}
+                        className="w-20 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 px-2.5 py-1 text-xs font-mono-num"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Cumulative Sambung Ayat Toggle */}
               <div className="flex items-start justify-between gap-4 p-4 rounded-xl bg-stone-50 dark:bg-stone-900/60 border border-stone-200/80 dark:border-stone-800">
                 <div>
@@ -493,6 +765,11 @@ export const AudioTikrarBar: React.FC<AudioTikrarBarProps> = ({
                         >
                           {p.name} · {p.config.verseRepeat === 0 ? '∞' : `${p.config.verseRepeat}×`} ayat /{' '}
                           {p.config.rangeRepeat === 0 ? '∞' : `${p.config.rangeRepeat}×`} rentang
+                          {p.config.waqafMode && p.config.waqafMode !== 'off'
+                            ? ` / ${p.config.waqafMode === 'waqaf' ? 'Waqaf' : 'Pilihan'} ${
+                                (p.config.waqafRepeat ?? 3) === 0 ? '∞' : `${p.config.waqafRepeat ?? 3}×`
+                              }`
+                            : ''}
                         </button>
                         <button
                           type="button"

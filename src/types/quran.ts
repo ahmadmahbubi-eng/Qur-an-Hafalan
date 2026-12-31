@@ -105,6 +105,7 @@ export interface Reciter {
   everyAyahFolder: string;
   bitrate: string;
   verifiedSource: string;
+  quranComRecitationId?: number;
 }
 
 export interface TranslationSource {
@@ -143,10 +144,13 @@ export interface TafsirBundle {
 }
 
 export type PauseMode = 'none' | 'fixed' | 'match_verse';
+export type WaqafRepeatMode = 'off' | 'waqaf' | 'custom';
 
 export interface TikrarConfig {
   verseRepeat: number; // 0 = unlimited
   rangeRepeat: number; // 0 = unlimited
+  waqafMode?: WaqafRepeatMode; // 'off' | 'waqaf' | 'custom'
+  waqafRepeat?: number; // 0 = unlimited
   pauseMode: PauseMode;
   pauseSeconds: number;
   cumulativeSambung: boolean;

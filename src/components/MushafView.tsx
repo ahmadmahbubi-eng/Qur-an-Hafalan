@@ -46,6 +46,7 @@ import type {
   UserPreferences,
   Verse,
 } from '../types/quran';
+import type {ActiveWordRange} from '../hooks/useQuranAudio';
 import {ThemeSwatchPicker} from './ThemeSwatchPicker';
 
 interface MushafViewProps {
@@ -56,8 +57,10 @@ interface MushafViewProps {
   initialMode: MushafMode;
   initialMemoMode?: MemorizationMode;
   activePlayingVerseKey: string | null;
+  activeWordRange?: ActiveWordRange | null;
   onPlayVerses: (verses: Verse[], startFromKey?: string, customTikrar?: TikrarConfig) => void;
   onPlaySingleVerse: (verse: Verse) => void;
+  onPlayCustomWordSegment?: (verse: Verse, startWordPos: number, endWordPos: number) => void;
   onAddTargetFromVerse: (verse: Verse) => void;
   onOpenTasmiForRange: (surahId: number, startVerse: number, endVerse: number) => void;
   onOpenTikrarSettings: () => void;
@@ -100,8 +103,10 @@ export const MushafView: React.FC<MushafViewProps> = ({
   initialMode,
   initialMemoMode = 'read_listen',
   activePlayingVerseKey,
+  activeWordRange = null,
   onPlayVerses,
   onPlaySingleVerse,
+  onPlayCustomWordSegment,
   onAddTargetFromVerse,
   onOpenTasmiForRange,
   onOpenTikrarSettings,
@@ -1036,6 +1041,10 @@ export const MushafView: React.FC<MushafViewProps> = ({
                             const wordPosition = wIdx >= 0 ? wIdx + 1 : word.position;
                             const hidden = isWordHidden(verse, word, wIdx, actualWords.length);
                             const isPlayingThis = activePlayingVerseKey === verse.verse_key;
+                            const isInActiveWaqafSegment =
+                              activeWordRange?.verseKey === verse.verse_key &&
+                              wordPosition >= activeWordRange.startWordPos &&
+                              wordPosition <= activeWordRange.endWordPos;
                             const isSelectedWord =
                               selectedWord?.verse.verse_key === verse.verse_key &&
                               selectedWord?.wordPosition === wordPosition;
@@ -1067,9 +1076,11 @@ export const MushafView: React.FC<MushafViewProps> = ({
                                 } transition-colors ${
                                   isSelectedWord
                                     ? 'ring-2 ring-emerald-600/80 bg-emerald-50/90 dark:bg-emerald-950/70 text-emerald-950 dark:text-emerald-100'
-                                    : isPlayingThis
-                                      ? 'bg-emerald-100/90 dark:bg-emerald-900/50 text-emerald-950 dark:text-emerald-100'
-                                      : 'hover:bg-stone-200/70 dark:hover:bg-stone-800/70'
+                                    : isInActiveWaqafSegment
+                                      ? 'bg-amber-100/95 dark:bg-amber-900/50 text-emerald-950 dark:text-amber-100 ring-1 ring-amber-400/70'
+                                      : isPlayingThis && !activeWordRange
+                                        ? 'bg-emerald-100/90 dark:bg-emerald-900/50 text-emerald-950 dark:text-emerald-100'
+                                        : 'hover:bg-stone-200/70 dark:hover:bg-stone-800/70'
                                 } ${
                                   hidden
                                     ? 'text-transparent bg-stone-300/60 dark:bg-stone-700/60 select-none'
@@ -1152,6 +1163,10 @@ export const MushafView: React.FC<MushafViewProps> = ({
                       const isSelectedWord =
                         selectedWord?.verse.verse_key === verse.verse_key &&
                         selectedWord?.wordPosition === wordPosition;
+                      const isInActiveWaqafSegment =
+                        activeWordRange?.verseKey === verse.verse_key &&
+                        wordPosition >= activeWordRange.startWordPos &&
+                        wordPosition <= activeWordRange.endWordPos;
                       const showMeaningUnderWord = (meaningFocusMode || prefs.showWordMeaningInline) && !hidden;
                       if (word.char_type_name === 'end') {
                         return (
@@ -1168,7 +1183,9 @@ export const MushafView: React.FC<MushafViewProps> = ({
                           className={`inline-flex flex-col items-center rounded-lg px-1.5 py-1 transition-colors ${
                             isSelectedWord
                               ? 'ring-2 ring-emerald-600/80 bg-emerald-50/90 dark:bg-emerald-950/70'
-                              : 'hover:bg-emerald-50/60 dark:hover:bg-emerald-950/40'
+                              : isInActiveWaqafSegment
+                                ? 'bg-amber-100/95 dark:bg-amber-900/50 ring-1 ring-amber-400/70'
+                                : 'hover:bg-emerald-50/60 dark:hover:bg-emerald-950/40'
                           } ${
                             hidden ? 'text-transparent bg-stone-300/70 dark:bg-stone-700/70' : ''
                           }`}
@@ -1386,6 +1403,10 @@ export const MushafView: React.FC<MushafViewProps> = ({
                         const isSelectedWord =
                           selectedWord?.verse.verse_key === verse.verse_key &&
                           selectedWord?.wordPosition === wordPosition;
+                        const isInActiveWaqafSegment =
+                          activeWordRange?.verseKey === verse.verse_key &&
+                          wordPosition >= activeWordRange.startWordPos &&
+                          wordPosition <= activeWordRange.endWordPos;
 
                         return (
                           <button
@@ -1397,7 +1418,9 @@ export const MushafView: React.FC<MushafViewProps> = ({
                                 ? 'bg-stone-200/80 dark:bg-stone-800 text-transparent select-none hover:bg-stone-300/80'
                                 : isSelectedWord
                                   ? 'ring-2 ring-emerald-600/80 bg-emerald-50/90 dark:bg-emerald-950/70'
-                                  : 'hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
+                                  : isInActiveWaqafSegment
+                                    ? 'bg-amber-100/95 dark:bg-amber-900/50 ring-1 ring-amber-400/70'
+                                    : 'hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
                             }`}
                           >
                             <span>{word.text_uthmani}</span>
@@ -1596,6 +1619,22 @@ export const MushafView: React.FC<MushafViewProps> = ({
                   </p>
                 )}
               </div>
+            )}
+            {onPlayCustomWordSegment && (
+              <button
+                type="button"
+                onClick={() => {
+                  const targetVerse = selectedWord.verse;
+                  const targetPos = selectedWord.wordPosition;
+                  stopWordAudio();
+                  setSelectedWord(null);
+                  onPlayCustomWordSegment(targetVerse, 1, targetPos);
+                }}
+                className="w-full min-h-[42px] rounded-xl border border-emerald-700/40 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 text-xs font-semibold flex items-center justify-center gap-2 hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
+              >
+                <Repeat className="w-4 h-4" />
+                Ulangi Ayat Sampai Kata Ini (Tikrar)
+              </button>
             )}
           </div>
         </div>

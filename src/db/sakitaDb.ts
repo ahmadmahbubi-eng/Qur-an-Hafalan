@@ -58,6 +58,8 @@ export interface PrefRow {
 export const DEFAULT_TIKRAR_CONFIG: TikrarConfig = {
   verseRepeat: 3,
   rangeRepeat: 1,
+  waqafMode: 'off',
+  waqafRepeat: 3,
   pauseMode: 'none',
   pauseSeconds: 2,
   cumulativeSambung: false,

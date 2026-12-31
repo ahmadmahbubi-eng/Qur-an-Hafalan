@@ -13,6 +13,7 @@ export const VERIFIED_RECITERS: Reciter[] = [
     everyAyahFolder: 'Alafasy_128kbps',
     bitrate: '128 kbps',
     verifiedSource: 'EveryAyah.com',
+    quranComRecitationId: 7,
   },
   {
     id: 'sudais',
@@ -22,6 +23,7 @@ export const VERIFIED_RECITERS: Reciter[] = [
     everyAyahFolder: 'Abdurrahmaan_As-Sudais_192kbps',
     bitrate: '192 kbps',
     verifiedSource: 'EveryAyah.com',
+    quranComRecitationId: 3,
   },
   {
     id: 'shuraym',
@@ -31,6 +33,7 @@ export const VERIFIED_RECITERS: Reciter[] = [
     everyAyahFolder: 'Saood_ash-Shuraym_128kbps',
     bitrate: '128 kbps',
     verifiedSource: 'EveryAyah.com',
+    quranComRecitationId: 10,
   },
   {
     id: 'muaiqly',
@@ -49,6 +52,7 @@ export const VERIFIED_RECITERS: Reciter[] = [
     everyAyahFolder: 'Abdul_Basit_Murattal_192kbps',
     bitrate: '192 kbps',
     verifiedSource: 'EveryAyah.com',
+    quranComRecitationId: 2,
   },
   {
     id: 'husary',
@@ -58,6 +62,7 @@ export const VERIFIED_RECITERS: Reciter[] = [
     everyAyahFolder: 'Husary_128kbps',
     bitrate: '128 kbps',
     verifiedSource: 'EveryAyah.com',
+    quranComRecitationId: 6,
   },
   {
     id: 'minshawi',
@@ -67,6 +72,7 @@ export const VERIFIED_RECITERS: Reciter[] = [
     everyAyahFolder: 'Minshawy_Murattal_128kbps',
     bitrate: '128 kbps',
     verifiedSource: 'EveryAyah.com',
+    quranComRecitationId: 9,
   },
   {
     id: 'basfar',
@@ -121,6 +127,7 @@ export const VERIFIED_RECITERS: Reciter[] = [
     everyAyahFolder: 'Hani_Rifai_192kbps',
     bitrate: '192 kbps',
     verifiedSource: 'EveryAyah.com',
+    quranComRecitationId: 5,
   },
 ];
 
