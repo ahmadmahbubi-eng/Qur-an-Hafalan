@@ -173,6 +173,7 @@ export const VERIFIED_TAFSIRS: TafsirSource[] = [
     language: 'ar',
     author: 'Kompleks Percetakan Al-Qur\'an Raja Fahd',
     sourceProvider: 'quran_com',
+    spa5kArabicSlug: 'ar-tafsir-muyassar',
   },
   {
     id: 91,
@@ -181,6 +182,7 @@ export const VERIFIED_TAFSIRS: TafsirSource[] = [
     language: 'ar',
     author: 'Syaikh Abdurrahman bin Nashir As-Sa\'di',
     sourceProvider: 'quran_com',
+    spa5kArabicSlug: 'ar-tafseer-al-saddi',
     verifiedIdSlug: 'id-tafsir-as-saadi',
     verifiedIdLabel: 'Tafsir As-Sa\'di Indonesia (QUL)',
   },
@@ -191,6 +193,7 @@ export const VERIFIED_TAFSIRS: TafsirSource[] = [
     language: 'ar',
     author: 'Imam Ismail bin Umar bin Katsir',
     sourceProvider: 'quran_com',
+    spa5kArabicSlug: 'ar-tafsir-ibn-kathir',
     verifiedEnSlug: 'en-tafisr-ibn-kathir',
     verifiedEnLabel: 'Tafsir Ibn Kathir Abridged (English)',
   },
@@ -200,6 +203,7 @@ export const VERIFIED_TAFSIRS: TafsirSource[] = [
     language: 'en',
     author: 'Imam Ibnu Katsir (Abridged)',
     sourceProvider: 'quran_com',
+    spa5kArabicSlug: 'en-tafisr-ibn-kathir',
   },
   {
     id: 15,
@@ -208,6 +212,7 @@ export const VERIFIED_TAFSIRS: TafsirSource[] = [
     language: 'ar',
     author: 'Imam Muhammad bin Jarir Ath-Thabari',
     sourceProvider: 'quran_com',
+    spa5kArabicSlug: 'ar-tafsir-al-tabari',
   },
   {
     id: 94,
@@ -216,6 +221,7 @@ export const VERIFIED_TAFSIRS: TafsirSource[] = [
     language: 'ar',
     author: 'Imam Al-Husain bin Mas\'ud Al-Baghawi',
     sourceProvider: 'quran_com',
+    spa5kArabicSlug: 'ar-tafsir-al-baghawi',
   },
 ];
 

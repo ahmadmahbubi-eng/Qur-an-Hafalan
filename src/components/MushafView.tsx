@@ -1688,8 +1688,13 @@ export const MushafView: React.FC<MushafViewProps> = ({
                   id="tafsir-source-select"
                   value={tafsirSourceId}
                   onChange={(e) => {
-                    setTafsirSourceId(Number(e.target.value));
+                    const nextId = Number(e.target.value);
+                    setTafsirSourceId(nextId);
                     setShowRawUnvocalized(false);
+                    const nextSource = VERIFIED_TAFSIRS.find((t) => t.id === nextId);
+                    if (nextSource?.language === 'en' && tafsirViewTab === 'ar') {
+                      setTafsirViewTab('all');
+                    }
                   }}
                   className="w-full min-h-[42px] rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 px-3 text-xs"
                 >

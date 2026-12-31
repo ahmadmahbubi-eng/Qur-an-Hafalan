@@ -349,6 +349,160 @@ export async function getVerseByKey(verseKey: string, translationId = 33): Promi
   }
 }
 
+const ARABIC_HARAKAT_REGEX = /[\u064B-\u0652\u0670]/g;
+const ARABIC_LETTER_REGEX = /[\u0621-\u064A]/g;
+
+function hasAdequateArabicHarakat(text: string): boolean {
+  const letters = (text.match(ARABIC_LETTER_REGEX) || []).length;
+  if (letters < 10) return false;
+  const harakat = (text.match(ARABIC_HARAKAT_REGEX) || []).length;
+  return harakat / letters >= 0.42;
+}
+
+function splitForClientFallback(
+  text: string,
+  maxChunkLen: number,
+  maxChunks: number,
+): {chunks: string[]; truncated: boolean} {
+  const cleaned = text.trim();
+  if (!cleaned) return {chunks: [], truncated: false};
+  if (cleaned.length <= maxChunkLen) return {chunks: [cleaned], truncated: false};
+
+  const segments = cleaned.split(/(?<=[.۔؟!،\n])\s+/);
+  const chunks: string[] = [];
+  let current = '';
+
+  for (const seg of segments) {
+    if (!seg.trim()) continue;
+    if (current.length + seg.length + 1 <= maxChunkLen) {
+      current = current ? `${current} ${seg}` : seg;
+    } else {
+      if (current) {
+        chunks.push(current);
+        if (chunks.length >= maxChunks) {
+          return {chunks, truncated: true};
+        }
+      }
+      if (seg.length > maxChunkLen) {
+        const words = seg.split(/\s+/);
+        let sub = '';
+        for (const w of words) {
+          if (sub.length + w.length + 1 <= maxChunkLen) {
+            sub = sub ? `${sub} ${w}` : w;
+          } else {
+            if (sub) {
+              chunks.push(sub);
+              if (chunks.length >= maxChunks) {
+                return {chunks, truncated: true};
+              }
+            }
+            sub = w.slice(0, maxChunkLen);
+          }
+        }
+        current = sub;
+      } else {
+        current = seg;
+      }
+    }
+  }
+
+  if (current && chunks.length < maxChunks) {
+    chunks.push(current);
+  }
+
+  return {chunks, truncated: false};
+}
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  async function runWorker(): Promise<void> {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  }
+
+  const workers = Array.from({length: Math.min(limit, items.length)}, () => runWorker());
+  await Promise.all(workers);
+  return results;
+}
+
+async function vocalizeArabicClientFallback(
+  rawText: string,
+): Promise<{text?: string; truncated: boolean}> {
+  if (hasAdequateArabicHarakat(rawText)) {
+    return {text: rawText, truncated: false};
+  }
+  const {chunks, truncated} = splitForClientFallback(rawText, 460, 14);
+  if (chunks.length === 0) return {truncated: false};
+
+  const vocalizedChunks = await runWithConcurrency(chunks, 3, async (chunk) => {
+    try {
+      const res = await fetch(
+        `https://tahadz.com/mishkal/ajaxGet?action=TashkeelText&text=${encodeURIComponent(chunk)}`,
+        {signal: AbortSignal.timeout(12000)},
+      );
+      if (!res.ok) return '';
+      const data = (await res.json()) as {result?: string};
+      const out = (data.result || '').replace(/\s{2,}/g, ' ').trim();
+      return out;
+    } catch {
+      return '';
+    }
+  });
+
+  const nonEmpty = vocalizedChunks.filter(Boolean);
+  if (nonEmpty.length === 0) {
+    return {truncated};
+  }
+  return {
+    text: vocalizedChunks.map((v, i) => v || chunks[i]).join('\n\n'),
+    truncated,
+  };
+}
+
+async function translateTextClientFallback(
+  rawText: string,
+  sourceLang: 'ar' | 'en',
+  targetLang: 'id' | 'en',
+): Promise<{text?: string; truncated: boolean}> {
+  // MyMemory enforces a 500-char limit per query; keep chunks safely under 380 chars
+  const {chunks, truncated} = splitForClientFallback(rawText, 380, 16);
+  if (chunks.length === 0) return {truncated: false};
+
+  const translatedChunks = await runWithConcurrency(chunks, 3, async (chunk) => {
+    try {
+      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=${sourceLang}|${targetLang}`;
+      const res = await fetch(url, {signal: AbortSignal.timeout(12000)});
+      if (!res.ok) return '';
+      const data = (await res.json()) as {
+        responseStatus?: number;
+        responseData?: {translatedText?: string};
+      };
+      const out = (data.responseData?.translatedText || '').trim();
+      if (!out || /MYMEMORY WARNING/i.test(out)) return '';
+      return out;
+    } catch {
+      return '';
+    }
+  });
+
+  const nonEmpty = translatedChunks.filter(Boolean);
+  if (nonEmpty.length === 0) {
+    return {truncated};
+  }
+  return {
+    text: nonEmpty.join('\n\n'),
+    truncated,
+  };
+}
+
 async function fetchSpa5kTafsirText(slug: string, surahId: number, ayahNum: number): Promise<string | null> {
   try {
     const res = await fetch(`${SPA5K_TAFSIR_CDN}/${slug}/${surahId}/${ayahNum}.json`);
@@ -367,12 +521,15 @@ export async function getTafsirBundleForVerse(tafsirId: number, verseKey: string
   const cached = await db.cachedTafsirs.get(key);
 
   if (cached && cached.text) {
+    const autoVocalized =
+      cached.vocalizedArabic ||
+      (source.language === 'ar' && hasAdequateArabicHarakat(cached.text) ? cached.text : undefined);
     return {
       tafsirId: source.id,
       verseKey,
       rawText: cached.text,
       sourceLanguage: source.language,
-      vocalizedArabic: cached.vocalizedArabic,
+      vocalizedArabic: autoVocalized,
       translationId: cached.translationId,
       translationIdSource: cached.translationIdSource,
       translationEn: cached.translationEn,
@@ -411,12 +568,23 @@ export async function getTafsirBundleForVerse(tafsirId: number, verseKey: string
       rawText = stripHtmlTags(fbJson.data?.text || 'Teks tafsir tidak tersedia untuk ayat ini.');
     }
   } else {
-    const res = await fetch(`${API_BASE}/tafsirs/${source.id}/by_ayah/${verseKey}`);
-    if (!res.ok) {
-      throw new Error(`Tafsir tidak dapat dimuat saat ini (HTTP ${res.status}).`);
+    let loadedText = '';
+    try {
+      const res = await fetch(`${API_BASE}/tafsirs/${source.id}/by_ayah/${verseKey}`);
+      if (res.ok) {
+        const data = await res.json();
+        loadedText = stripHtmlTags(data.tafsir?.text || '');
+      }
+    } catch {
+      // Fall through to spa5k backup if configured
     }
-    const data = await res.json();
-    rawText = stripHtmlTags(data.tafsir?.text || 'Teks tafsir tidak tersedia untuk ayat ini.');
+    if (!loadedText && source.spa5kArabicSlug) {
+      loadedText = (await fetchSpa5kTafsirText(source.spa5kArabicSlug, surahId, ayahNum)) || '';
+    }
+    if (!loadedText) {
+      throw new Error(`Tafsir ${source.name} tidak dapat dimuat saat ini. Periksa koneksi internet Anda.`);
+    }
+    rawText = loadedText;
   }
 
   // 2. Fetch verified official companion Indonesian / English editions in parallel if available
@@ -425,11 +593,15 @@ export async function getTafsirBundleForVerse(tafsirId: number, verseKey: string
     source.verifiedEnSlug ? fetchSpa5kTafsirText(source.verifiedEnSlug, surahId, ayahNum) : Promise.resolve(null),
   ]);
 
+  const initialVocalized =
+    source.language === 'ar' && hasAdequateArabicHarakat(rawText) ? rawText : undefined;
+
   const bundle: TafsirBundle = {
     tafsirId: source.id,
     verseKey,
     rawText,
     sourceLanguage: source.language,
+    vocalizedArabic: initialVocalized,
     translationId: verifiedIdText || undefined,
     translationIdSource: verifiedIdText ? source.verifiedIdLabel : undefined,
     translationEn: source.language === 'en' ? rawText : verifiedEnText || undefined,
@@ -446,6 +618,7 @@ export async function getTafsirBundleForVerse(tafsirId: number, verseKey: string
     tafsirId: source.id,
     verse_key: verseKey,
     text: rawText,
+    vocalizedArabic: bundle.vocalizedArabic,
     translationId: bundle.translationId,
     translationIdSource: bundle.translationIdSource,
     translationEn: bundle.translationEn,
@@ -458,53 +631,137 @@ export async function getTafsirBundleForVerse(tafsirId: number, verseKey: string
 
 export async function enhanceTafsirBundle(bundle: TafsirBundle): Promise<TafsirBundle> {
   const source = VERIFIED_TAFSIRS.find((t) => t.id === bundle.tafsirId) || VERIFIED_TAFSIRS[0];
-  const needVocalizedArabic = source.language === 'ar' && !bundle.vocalizedArabic;
+  const autoVocalized =
+    bundle.vocalizedArabic ||
+    (source.language === 'ar' && hasAdequateArabicHarakat(bundle.rawText) ? bundle.rawText : undefined);
+
+  const needVocalizedArabic = source.language === 'ar' && !autoVocalized;
   const needIndonesian = !bundle.translationId;
   const needEnglish = source.language === 'ar' && !bundle.translationEn;
 
   if (!needVocalizedArabic && !needIndonesian && !needEnglish) {
-    return bundle;
+    return autoVocalized !== bundle.vocalizedArabic
+      ? {...bundle, vocalizedArabic: autoVocalized}
+      : bundle;
   }
 
-  const res = await fetch('/api/tafsir/enhance', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      tafsirId: source.id,
-      verseKey: bundle.verseKey,
-      tafsirName: source.name,
-      sourceText: bundle.rawText,
-      sourceLanguage: source.language,
-      needVocalizedArabic,
-      needIndonesian,
-      needEnglish,
-    }),
-  });
+  let vocalizedArabic = autoVocalized;
+  let indonesian = bundle.translationId;
+  let english = bundle.translationEn;
+  let partialNotice = Boolean(bundle.partialNotice);
+  let usedClientFallback = false;
 
-  const payload = (await res.json().catch(() => ({}))) as {
-    vocalizedArabic?: string;
-    indonesian?: string;
-    english?: string;
-    partialNotice?: boolean;
-    error?: string;
-  };
+  // 1. Primary path: full-stack server endpoint (Nahwu/Sharaf harakat + scholarly ID/EN)
+  const MAX_SERVER_SOURCE_CHARS = 12000;
+  const serverSourceText =
+    bundle.rawText.length > MAX_SERVER_SOURCE_CHARS
+      ? bundle.rawText.slice(0, MAX_SERVER_SOURCE_CHARS)
+      : bundle.rawText;
+  if (bundle.rawText.length > MAX_SERVER_SOURCE_CHARS) {
+    partialNotice = true;
+  }
 
-  if (!res.ok) {
-    throw new Error(payload.error || `Gagal memproses harakat & terjemahan tafsir (HTTP ${res.status}).`);
+  let serverFailed = false;
+  try {
+    const res = await fetch('/api/tafsir/enhance', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        tafsirId: source.id,
+        verseKey: bundle.verseKey,
+        tafsirName: source.name,
+        sourceText: serverSourceText,
+        sourceLanguage: source.language,
+        needVocalizedArabic,
+        needIndonesian,
+        needEnglish,
+      }),
+      signal: AbortSignal.timeout(45000),
+    });
+
+    if (res.ok) {
+      const payload = (await res.json().catch(() => ({}))) as {
+        vocalizedArabic?: string;
+        indonesian?: string;
+        english?: string;
+        partialNotice?: boolean;
+      };
+      if (payload.vocalizedArabic) vocalizedArabic = payload.vocalizedArabic;
+      if (payload.indonesian) indonesian = payload.indonesian;
+      if (payload.english) english = payload.english;
+      if (payload.partialNotice) partialNotice = true;
+    } else {
+      serverFailed = true;
+    }
+  } catch {
+    serverFailed = true;
+  }
+
+  // 2. Universal static-host / fallback path (works on GitHub Pages, Vercel/Netlify static, or server hiccups)
+  const stillNeedVocalized = source.language === 'ar' && !vocalizedArabic;
+  const stillNeedIndonesian = !indonesian;
+  const stillNeedEnglish = source.language === 'ar' && !english;
+
+  if (serverFailed || stillNeedVocalized || stillNeedIndonesian || stillNeedEnglish) {
+    const emptyFallback: {text?: string; truncated: boolean} = {truncated: false};
+    const [vocRes, idRes, enRes] = await Promise.all([
+      stillNeedVocalized ? vocalizeArabicClientFallback(bundle.rawText) : Promise.resolve(emptyFallback),
+      stillNeedIndonesian
+        ? translateTextClientFallback(bundle.rawText, source.language, 'id')
+        : Promise.resolve(emptyFallback),
+      stillNeedEnglish
+        ? translateTextClientFallback(bundle.rawText, 'ar', 'en')
+        : Promise.resolve(emptyFallback),
+    ]);
+
+    if (vocRes.text) {
+      vocalizedArabic = vocRes.text;
+      usedClientFallback = true;
+    }
+    if (idRes.text) {
+      indonesian = idRes.text;
+      usedClientFallback = true;
+    }
+    if (enRes.text) {
+      english = enRes.text;
+      usedClientFallback = true;
+    }
+    if (vocRes.truncated || idRes.truncated || enRes.truncated) {
+      partialNotice = true;
+    }
+  }
+
+  const madeProgress =
+    (needVocalizedArabic && Boolean(vocalizedArabic)) ||
+    (needIndonesian && Boolean(indonesian)) ||
+    (needEnglish && Boolean(english));
+
+  if (!madeProgress) {
+    throw new Error(
+      'Tidak dapat memproses harakat & terjemahan kitab tafsir saat ini. Periksa koneksi internet lalu tekan Coba Lagi.',
+    );
   }
 
   const updated: TafsirBundle = {
     ...bundle,
-    vocalizedArabic: payload.vocalizedArabic || bundle.vocalizedArabic,
-    translationId: bundle.translationId || payload.indonesian,
+    vocalizedArabic,
+    translationId: indonesian,
     translationIdSource:
       bundle.translationIdSource ||
-      (payload.indonesian ? 'Terjemahan Bahasa Indonesia (Disesuaikan dari Naskah Asli)' : undefined),
-    translationEn: bundle.translationEn || payload.english,
+      (indonesian
+        ? usedClientFallback
+          ? 'Terjemahan Bahasa Indonesia (Otomatis dari Naskah Asli)'
+          : 'Terjemahan Bahasa Indonesia (Disesuaikan dari Naskah Asli)'
+        : undefined),
+    translationEn: english,
     translationEnSource:
       bundle.translationEnSource ||
-      (payload.english ? 'English Translation (Translated from Original Tafsir)' : undefined),
-    partialNotice: Boolean(payload.partialNotice || bundle.partialNotice),
+      (english
+        ? usedClientFallback
+          ? 'English Translation (Auto-Translated from Original Tafsir)'
+          : 'English Translation (Translated from Original Tafsir)'
+        : undefined),
+    partialNotice,
     enhancedAt: Date.now(),
   };
 

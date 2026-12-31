@@ -72,7 +72,7 @@ function cacheSet(key: string, val: EnhancedTafsirPayload): void {
   enhanceCache.set(key, val);
 }
 
-function splitTextIntoChunks(text: string, maxChunkLen = 3200, maxChunks = 3): {chunks: string[]; truncated: boolean} {
+function splitTextIntoChunks(text: string, maxChunkLen = 2400, maxChunks = 4): {chunks: string[]; truncated: boolean} {
   const cleaned = text.trim();
   if (cleaned.length <= maxChunkLen) {
     return {chunks: [cleaned], truncated: false};
@@ -94,7 +94,7 @@ function splitTextIntoChunks(text: string, maxChunkLen = 3200, maxChunks = 3): {
       }
       if (para.length > maxChunkLen) {
         // Split long paragraph on sentence boundaries (period / Arabic comma)
-        const sentences = para.split(/(?<=[.۔؟!])\s+/);
+        const sentences = para.split(/(?<=[.۔؟!،])\s+/);
         let sub = '';
         for (const s of sentences) {
           if (sub.length + s.length + 1 <= maxChunkLen) {
@@ -121,6 +121,23 @@ function splitTextIntoChunks(text: string, maxChunkLen = 3200, maxChunks = 3): {
   }
 
   return {chunks, truncated: false};
+}
+
+function parseEnhancedJson(rawOutput: string): {
+  vocalizedArabic?: string;
+  indonesian?: string;
+  english?: string;
+} {
+  const trimmed = rawOutput.trim();
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  return JSON.parse(unfenced) as {
+    vocalizedArabic?: string;
+    indonesian?: string;
+    english?: string;
+  };
 }
 
 async function enhanceSingleChunk(
@@ -182,16 +199,20 @@ async function enhanceSingleChunk(
     params.chunkText,
   ].join('\n');
 
+  const attempts: Array<{model: string; generation_config?: {thinking_level: 'minimal' | 'low'}}> = [
+    {model: 'gemini-3.5-flash-lite'},
+    {model: 'gemini-helium', generation_config: {thinking_level: 'minimal'}},
+  ];
+
   let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let i = 0; i < attempts.length; i++) {
+    const cfg = attempts[i];
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: cfg.model,
         input: userPrompt,
         system_instruction: systemInstruction,
-        generation_config: {
-          thinking_level: 'low',
-        },
+        ...(cfg.generation_config ? {generation_config: cfg.generation_config} : {}),
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -209,16 +230,11 @@ async function enhanceSingleChunk(
         throw new Error('Respons kosong dari layanan bahasa Arab.');
       }
 
-      const parsed = JSON.parse(rawOutput) as {
-        vocalizedArabic?: string;
-        indonesian?: string;
-        english?: string;
-      };
-      return parsed;
+      return parseEnhancedJson(rawOutput);
     } catch (err) {
       lastError = err;
-      if (attempt === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 600));
+      if (i === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
       }
     }
   }
@@ -238,7 +254,7 @@ async function startServer() {
       },
     }),
   );
-  const defaultJsonParser = express.json({limit: '64kb'});
+  const defaultJsonParser = express.json({limit: '256kb'});
   app.use((req, res, next) => {
     if (req.path === '/api/tasmi/transcribe') {
       next();
@@ -573,7 +589,7 @@ async function startServer() {
       !tafsirName ||
       tafsirName.length > 120 ||
       !sourceText ||
-      sourceText.length > 16000 ||
+      sourceText.length > 120000 ||
       !sourceLanguage
     ) {
       res.status(400).json({error: 'Parameter naskah tafsir tidak valid.'});
@@ -602,7 +618,7 @@ async function startServer() {
     }
 
     try {
-      const {chunks, truncated} = splitTextIntoChunks(sourceText, 3200, 3);
+      const {chunks, truncated} = splitTextIntoChunks(sourceText, 2400, 4);
       const chunkResults = await Promise.all(
         chunks.map((chunkText) =>
           enhanceSingleChunk(ai, {
