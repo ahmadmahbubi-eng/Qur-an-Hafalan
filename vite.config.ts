@@ -67,7 +67,7 @@ export default defineConfig(({command}) => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json/],
+          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json/, /^\/__\//],
           maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,jpeg,webp,woff,woff2,json,gz,mp3}'],
           globIgnores: ['**/Tangkapan_Layar_*', '**/official_app_logo_*', '**/version.json'],

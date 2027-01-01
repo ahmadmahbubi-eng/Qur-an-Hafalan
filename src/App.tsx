@@ -17,6 +17,7 @@ import {
 import {useAdhanReminder} from './hooks/useAdhanReminder';
 import {useQuranAudio} from './hooks/useQuranAudio';
 import {useScreenOrientation} from './hooks/useScreenOrientation';
+import {OWNER_REDIRECT_PENDING_KEY} from './services/firebaseClient';
 import {setOfflineMemoryProfile} from './services/offlinePackService';
 import {ensureSeedVersesCached, getSurahById} from './services/quranApi';
 import {getTodayISO} from './services/spacedRepetition';
@@ -144,10 +145,16 @@ export default function App() {
       })
       .finally(() => setPrefsReady(true));
 
-    // Allow owner direct entry via #admin or ?admin=1
+    // Allow owner direct entry via #admin, ?admin=1, or after Google redirect sign-in
     try {
       const params = new URLSearchParams(window.location.search);
-      if (window.location.hash === '#admin' || params.get('admin') === '1') {
+      const hasRedirectPending =
+        window.sessionStorage.getItem(OWNER_REDIRECT_PENDING_KEY) === '1';
+      if (
+        window.location.hash === '#admin' ||
+        params.get('admin') === '1' ||
+        hasRedirectPending
+      ) {
         setProfileSubTab({tab: 'owner', nonce: 1});
         setActiveTab('profile');
       }

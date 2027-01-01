@@ -2,7 +2,10 @@ import React, {Component, useCallback, useEffect, useMemo, useState} from 'react
 import {onAuthStateChanged, type User} from 'firebase/auth';
 import {
   Activity,
+  Check,
+  Copy,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   Globe,
   Loader2,
@@ -19,10 +22,16 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  diagnoseGoogleAuthError,
+  FIREBASE_AUTH_SETTINGS_URL,
   firebaseAuth,
+  type GoogleAuthErrorDiagnosis,
   isOwnerAdminUser,
+  isRunningInIframe,
   OWNER_ADMIN_EMAIL,
+  resolveGoogleRedirectResult,
   signInWithGooglePopup,
+  signInWithGoogleRedirect,
   signOutFirebase,
 } from '../services/firebaseClient';
 import {
@@ -118,7 +127,9 @@ const OwnerAnalyticsInner: React.FC<{locationLabel?: string}> = ({locationLabel}
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authDiagnosis, setAuthDiagnosis] = useState<GoogleAuthErrorDiagnosis | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
+  const inIframe = useMemo(() => isRunningInIframe(), []);
 
   const [snapshot, setSnapshot] = useState<OwnerAnalyticsSnapshot | null>(null);
   const [loadingData, setLoadingData] = useState(false);
@@ -133,8 +144,18 @@ const OwnerAnalyticsInner: React.FC<{locationLabel?: string}> = ({locationLabel}
       setCurrentUser(user);
       setAuthReady(true);
     });
+    // Complete pending redirect sign-in if returning from Google full-page login
+    void resolveGoogleRedirectResult()
+      .then((redirectUser) => {
+        if (redirectUser && redirectUser.email && redirectUser.emailVerified) {
+          void syncSignedInVisitorProfile(redirectUser, {locationLabel});
+        }
+      })
+      .catch((err) => {
+        setAuthDiagnosis(diagnoseGoogleAuthError(err));
+      });
     return unsub;
-  }, []);
+  }, [locationLabel]);
 
   const isOwner = isOwnerAdminUser(currentUser);
 
@@ -166,23 +187,66 @@ const OwnerAnalyticsInner: React.FC<{locationLabel?: string}> = ({locationLabel}
 
   const handleSignIn = async () => {
     setAuthLoading(true);
-    setAuthError(null);
+    setAuthDiagnosis(null);
     try {
       const user = await signInWithGooglePopup();
       if (user.email && user.emailVerified) {
         void syncSignedInVisitorProfile(user, {locationLabel});
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (/popup-closed-by-user/i.test(msg)) {
-        setAuthError('Jendela login ditutup sebelum selesai.');
-      } else {
-        setAuthError('Gagal masuk dengan Google. Pastikan pop-up diizinkan lalu coba lagi.');
+      const diag = diagnoseGoogleAuthError(err);
+      // Outside iframes (e.g. installed PWA or mobile browser tab), automatically fall back to
+      // full-page redirect login when popups are blocked or unsupported.
+      if (
+        !diag.isInIframe &&
+        (diag.code === 'auth/popup-blocked' ||
+          diag.code === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        try {
+          await signInWithGoogleRedirect();
+          return;
+        } catch (redirectErr) {
+          setAuthDiagnosis(diagnoseGoogleAuthError(redirectErr));
+          return;
+        }
       }
+      setAuthDiagnosis(diag);
     } finally {
       setAuthLoading(false);
     }
   };
+
+  const handleSignInRedirect = async () => {
+    setAuthLoading(true);
+    setAuthDiagnosis(null);
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err) {
+      setAuthDiagnosis(diagnoseGoogleAuthError(err));
+      setAuthLoading(false);
+    }
+  };
+
+  const handleCopyHost = async (host: string) => {
+    try {
+      await navigator.clipboard.writeText(host);
+      setCopiedHost(true);
+      window.setTimeout(() => setCopiedHost(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const directOwnerTabUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '#admin';
+    try {
+      const u = new URL(window.location.href);
+      u.hash = 'admin';
+      return u.toString();
+    } catch {
+      return '#admin';
+    }
+  }, []);
 
   const handleSignOut = async () => {
     await signOutFirebase();
@@ -301,21 +365,88 @@ const OwnerAnalyticsInner: React.FC<{locationLabel?: string}> = ({locationLabel}
           </p>
         </div>
 
-        {authError && (
-          <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-4 py-2.5 text-xs text-red-800 dark:text-red-200">
-            {authError}
+        {authDiagnosis && (
+          <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-left space-y-2.5 text-xs text-red-900 dark:text-red-200">
+            <div className="space-y-1">
+              <p className="font-medium leading-relaxed">{authDiagnosis.message}</p>
+              <p className="text-[11px] font-mono-num text-red-700/80 dark:text-red-300/80">
+                Kode: {authDiagnosis.code}
+                {authDiagnosis.currentHost ? ` · Domain: ${authDiagnosis.currentHost}` : ''}
+              </p>
+            </div>
+
+            {authDiagnosis.isUnauthorizedDomain && authDiagnosis.currentHost && (
+              <div className="rounded-lg border border-red-200/90 dark:border-red-800/80 bg-white/80 dark:bg-stone-900/70 p-3 space-y-2 text-[11px] text-stone-700 dark:text-stone-300">
+                <p className="font-semibold text-stone-900 dark:text-stone-100">
+                  Cara Mengaktifkan Login di Domain Ini (1 Menit):
+                </p>
+                <ol className="list-decimal list-inside space-y-1 leading-relaxed">
+                  <li>Salin nama domain di bawah ini.</li>
+                  <li>
+                    Buka <strong>Firebase Console → Authentication → Settings → Authorized domains</strong>, lalu klik <strong>Add domain</strong>.
+                  </li>
+                  <li>Tempel domain lalu simpan, kemudian muat ulang halaman ini.</li>
+                </ol>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <code className="px-2 py-1 rounded bg-stone-100 dark:bg-stone-800 text-stone-900 dark:text-stone-100 font-mono-num text-[11px] break-all">
+                    {authDiagnosis.currentHost}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyHost(authDiagnosis.currentHost)}
+                    className="min-h-[32px] px-2.5 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-800 text-stone-800 dark:text-stone-100 text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-stone-50 dark:hover:bg-stone-700"
+                  >
+                    {copiedHost ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedHost ? 'Tersalin' : 'Salin Domain'}</span>
+                  </button>
+                  <a
+                    href={FIREBASE_AUTH_SETTINGS_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[32px] px-2.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                  >
+                    <span>Buka Firebase Console</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        <button
-          type="button"
-          disabled={authLoading}
-          onClick={() => void handleSignIn()}
-          className="min-h-[46px] px-6 rounded-xl bg-emerald-800 text-white text-sm font-semibold hover:bg-emerald-900 dark:bg-emerald-700 dark:hover:bg-emerald-600 inline-flex items-center justify-center gap-2 disabled:opacity-60"
-        >
-          {authLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
-          <span>Masuk dengan Akun Google Pemilik</span>
-        </button>
+        <div className="flex flex-col items-center gap-2.5">
+          <button
+            type="button"
+            disabled={authLoading}
+            onClick={() => void handleSignIn()}
+            className="min-h-[46px] px-6 rounded-xl bg-emerald-800 text-white text-sm font-semibold hover:bg-emerald-900 dark:bg-emerald-700 dark:hover:bg-emerald-600 inline-flex items-center justify-center gap-2 disabled:opacity-60"
+          >
+            {authLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
+            <span>Masuk dengan Akun Google Pemilik</span>
+          </button>
+
+          {inIframe ? (
+            <a
+              href={directOwnerTabUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[38px] px-4 rounded-xl border border-stone-300 dark:border-stone-700 text-xs font-semibold text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center justify-center gap-1.5"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Buka di Tab Baru untuk Login</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              disabled={authLoading}
+              onClick={() => void handleSignInRedirect()}
+              className="min-h-[38px] px-4 rounded-xl border border-stone-300 dark:border-stone-700 text-xs font-semibold text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Masuk Lewat Halaman Penuh (Jika Pop-up Diblokir)</span>
+            </button>
+          )}
+        </div>
       </section>
     );
   }
