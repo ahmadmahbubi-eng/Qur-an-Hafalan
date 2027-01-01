@@ -107,6 +107,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   reciterId: 'alafasy',
   dataSaverMode: false,
   liteMode: 'auto',
+  screenOrientation: 'auto',
   dailyTargetLabel: '5 Ayat / Hari (Ziyadah)',
   reminderTime: '05:30',
   reminderEnabled: false,

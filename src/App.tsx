@@ -16,6 +16,7 @@ import {
 } from './db/sakitaDb';
 import {useAdhanReminder} from './hooks/useAdhanReminder';
 import {useQuranAudio} from './hooks/useQuranAudio';
+import {useScreenOrientation} from './hooks/useScreenOrientation';
 import {setOfflineMemoryProfile} from './services/offlinePackService';
 import {ensureSeedVersesCached, getSurahById} from './services/quranApi';
 import {getTodayISO} from './services/spacedRepetition';
@@ -26,6 +27,7 @@ import type {
   MushafMode,
   PrayerLocation,
   PrayerSettings,
+  ScreenOrientationMode,
   TikrarConfig,
   UserPreferences,
   Verse,
@@ -109,6 +111,7 @@ export default function App() {
     range: {surahId: number; startVerse: number; endVerse: number} | null;
   }>({mode: 'quiz', range: null});
   const [tikrarModalOpen, setTikrarModalOpen] = useState(false);
+  const [orientationToast, setOrientationToast] = useState<string | null>(null);
   const [focusInfaqNonce, setFocusInfaqNonce] = useState(0);
   const [profileSubTab, setProfileSubTab] = useState<{
     tab: 'settings' | 'offline' | 'history' | 'owner';
@@ -231,6 +234,40 @@ export default function App() {
 
   const audio = useQuranAudio(prefs.reciterId, prefs.defaultTikrar);
 
+  const orientationMode: ScreenOrientationMode = prefs.screenOrientation || 'auto';
+  const orientation = useScreenOrientation(orientationMode);
+
+  useEffect(() => {
+    if (!orientationToast) return;
+    const timer = window.setTimeout(() => setOrientationToast(null), 2400);
+    return () => window.clearTimeout(timer);
+  }, [orientationToast]);
+
+  const handleChangeOrientation = useCallback(
+    (nextMode: ScreenOrientationMode) => {
+      void orientation.applyOrientation(nextMode);
+      handleUpdatePrefs({screenOrientation: nextMode});
+      const label =
+        nextMode === 'auto'
+          ? 'Rotasi Otomatis — Mengikuti posisi layar'
+          : nextMode === 'landscape'
+            ? 'Rotasi Manual — Tampilan Mendatar (Landscape)'
+            : 'Rotasi Manual — Tampilan Tegak (Portrait)';
+      setOrientationToast(label);
+    },
+    [orientation, handleUpdatePrefs],
+  );
+
+  const handleCycleOrientation = useCallback(() => {
+    const nextMode: ScreenOrientationMode =
+      orientationMode === 'auto'
+        ? 'landscape'
+        : orientationMode === 'landscape'
+          ? 'portrait'
+          : 'auto';
+    handleChangeOrientation(nextMode);
+  }, [orientationMode, handleChangeOrientation]);
+
   const openMushaf = useCallback(
     (surahId: number, pageNumber: number, mode: MushafMode, startMemo = false) => {
       setMushafTarget((prev) => ({
@@ -309,12 +346,25 @@ export default function App() {
     );
   }
 
+  const orientationStageClass =
+    orientation.simulatedStage === 'to-landscape'
+      ? 'orientation-stage-landscape'
+      : orientation.simulatedStage === 'to-portrait'
+        ? 'orientation-stage-portrait'
+        : orientation.simulatedStage === 'desktop-portrait'
+          ? 'orientation-desktop-portrait'
+          : '';
+
   return (
-    <div className="min-h-screen flex flex-col app-shell-bg text-stone-900 dark:text-stone-100 transition-colors">
+    <div
+      className={`min-h-screen flex flex-col app-shell-bg text-stone-900 dark:text-stone-100 transition-colors ${orientationStageClass}`}
+    >
       <Navigation
         activeTab={activeTab}
         onSelectTab={handleSelectNavTab}
         language={prefs.language}
+        orientationMode={orientationMode}
+        onCycleOrientation={handleCycleOrientation}
         onQuickOpenMushaf={() =>
           openMushaf(
             prefs.lastRead?.surahId || 1,
@@ -323,6 +373,16 @@ export default function App() {
           )
         }
       />
+
+      {orientationToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-lg bg-stone-900/95 dark:bg-emerald-950/95 text-white text-xs font-medium shadow-lg border border-emerald-500/40 whitespace-nowrap pointer-events-none"
+        >
+          {orientationToast}
+        </div>
+      )}
 
       <main className="flex-1">
         {activeTab === 'home' && homePage === 1 && (
@@ -433,6 +493,8 @@ export default function App() {
               prefs={prefs}
               onUpdatePrefs={handleUpdatePrefs}
               onResetAllData={handleResetAllData}
+              physicalOrientation={orientation.physicalOrientation}
+              onChangeOrientation={handleChangeOrientation}
               initialSubTab={profileSubTab.tab}
               subTabNonce={profileSubTab.nonce}
               onOpenMushaf={() =>

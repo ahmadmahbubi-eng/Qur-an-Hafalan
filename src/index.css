@@ -148,7 +148,102 @@
   background-color: var(--app-bg);
 }
 
-/* Safe area padding for iOS PWA bottom bar */
+/* Safe area padding for iOS/Android notched devices in portrait & landscape */
 .pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
+
+.px-safe {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+/* Lock outer viewport scrolling while simulated manual 90deg rotation stage is active */
+html.orientation-simulated-active,
+html.orientation-simulated-active body {
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+}
+
+/* Cross-browser manual Landscape stage when holding phone Portrait (iOS Safari / web tabs) */
+.orientation-stage-landscape {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: 100dvh;
+  height: 100dvw;
+  min-height: 0 !important;
+  transform: translate(-50%, -50%) rotate(90deg);
+  transform-origin: center center;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Cross-browser manual Portrait stage when holding phone Landscape (iOS Safari / web tabs) */
+.orientation-stage-portrait {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: 100dvh;
+  height: 100dvw;
+  min-height: 0 !important;
+  transform: translate(-50%, -50%) rotate(-90deg);
+  transform-origin: center center;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Desktop manual Portrait reading frame (keeps desktop screens ergonomic without tilting head) */
+.orientation-desktop-portrait {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: min(100vw, 460px);
+  height: 100dvh;
+  min-height: 0 !important;
+  transform: translateX(-50%);
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  box-shadow: 0 0 0 1px var(--mushaf-border), 0 20px 50px rgba(0, 0, 0, 0.14);
+}
+
+.orientation-desktop-portrait .app-desktop-nav {
+  display: none !important;
+}
+
+.orientation-desktop-portrait .app-mobile-bottom-nav {
+  display: block !important;
+}
+
+/* Compact header & bottom navigation in short mobile landscape viewports so Mushaf reading area is generous */
+@media (orientation: landscape) and (max-height: 520px) {
+  .app-top-bar-inner {
+    height: 3rem !important;
+  }
+  .app-mobile-bottom-grid {
+    height: 3.25rem !important;
+  }
+  .app-mobile-bottom-btn {
+    min-height: 40px !important;
+    gap: 0.125rem !important;
+  }
+}
+
+.orientation-stage-landscape .app-top-bar-inner {
+  height: 3rem;
+}
+
+.orientation-stage-landscape .app-mobile-bottom-grid {
+  height: 3.25rem;
+}
+
+.orientation-stage-landscape .app-mobile-bottom-btn {
+  min-height: 40px;
+  gap: 0.125rem;
+}
+

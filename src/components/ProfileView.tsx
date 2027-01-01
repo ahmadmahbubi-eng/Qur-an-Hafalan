@@ -6,8 +6,10 @@ import {
   HardDrive,
   History,
   Lock,
+  RotateCw,
   Settings2,
   ShieldCheck,
+  Smartphone,
   Trash2,
   WifiOff,
 } from 'lucide-react';
@@ -21,7 +23,7 @@ import {
   verifyDatasetIntegrity,
 } from '../services/quranApi';
 import {trackAppEvent} from '../services/usageTracker';
-import type {AppLanguage, UserPreferences} from '../types/quran';
+import type {AppLanguage, ScreenOrientationMode, UserPreferences} from '../types/quran';
 import {PWAInstallButton} from './PWAInstallButton';
 import {ThemeSwatchPicker} from './ThemeSwatchPicker';
 
@@ -40,6 +42,8 @@ interface ProfileViewProps {
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
   onResetAllData: () => void;
   onOpenMushaf: () => void;
+  physicalOrientation?: 'portrait' | 'landscape';
+  onChangeOrientation?: (mode: ScreenOrientationMode) => void;
   initialSubTab?: 'settings' | 'offline' | 'history' | 'owner';
   subTabNonce?: number;
 }
@@ -55,6 +59,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onUpdatePrefs,
   onResetAllData,
   onOpenMushaf,
+  physicalOrientation = 'portrait',
+  onChangeOrientation,
   initialSubTab = 'settings',
   subTabNonce = 0,
 }) => {
@@ -249,6 +255,88 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               onChange={(theme) => onUpdatePrefs({theme})}
               variant="grid"
             />
+          </div>
+
+          {/* Screen Rotation Control (Auto & Manual — Works in Installed App & Web Browser) */}
+          <div className="sm:col-span-2 rounded-xl border border-stone-200 dark:border-stone-800 bg-stone-50/70 dark:bg-stone-900/40 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="block text-xs font-semibold text-stone-800 dark:text-stone-100">
+                  Rotasi Layar (Otomatis &amp; Manual)
+                </span>
+                <span className="block text-[11px] text-stone-500 dark:text-stone-400 mt-0.5">
+                  Berfungsi baik di aplikasi terinstal maupun browser web. Tombol cepat juga tersedia di bar atas.
+                </span>
+              </div>
+              <span className="text-[11px] font-medium px-2.5 py-1 rounded-md border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-600 dark:text-stone-300 whitespace-nowrap">
+                Posisi layar: {physicalOrientation === 'landscape' ? 'Mendatar' : 'Tegak'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  {
+                    id: 'auto' as ScreenOrientationMode,
+                    title: 'Otomatis',
+                    desc: 'Ikuti rotasi layar perangkat',
+                    Icon: RotateCw,
+                    rotateIcon: false,
+                  },
+                  {
+                    id: 'portrait' as ScreenOrientationMode,
+                    title: 'Manual: Tegak',
+                    desc: 'Kunci tampilan vertikal (Portrait)',
+                    Icon: Smartphone,
+                    rotateIcon: false,
+                  },
+                  {
+                    id: 'landscape' as ScreenOrientationMode,
+                    title: 'Manual: Mendatar',
+                    desc: 'Kunci tampilan lebar (Landscape)',
+                    Icon: Smartphone,
+                    rotateIcon: true,
+                  },
+                ] as const
+              ).map(({id, title, desc, Icon, rotateIcon}) => {
+                const currentMode = prefs.screenOrientation || 'auto';
+                const active = currentMode === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      if (onChangeOrientation) {
+                        onChangeOrientation(id);
+                      } else {
+                        onUpdatePrefs({screenOrientation: id});
+                      }
+                    }}
+                    className={`min-h-[54px] px-3 py-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-colors ${
+                      active
+                        ? 'border-emerald-700 bg-emerald-800 text-white dark:bg-emerald-700 dark:border-emerald-600'
+                        : 'border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-800 dark:text-stone-200 hover:border-emerald-400 dark:hover:border-emerald-700'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${rotateIcon ? '-rotate-90' : ''} ${
+                        active ? 'text-white' : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold leading-tight">{title}</span>
+                      <span
+                        className={`block text-[10px] leading-snug mt-0.5 ${
+                          active ? 'text-emerald-100' : 'text-stone-500 dark:text-stone-400'
+                        }`}
+                      >
+                        {desc}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Arabic Font Size */}

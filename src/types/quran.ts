@@ -310,6 +310,8 @@ export interface PrayerSettings {
   };
 }
 
+export type ScreenOrientationMode = 'auto' | 'portrait' | 'landscape';
+
 export interface UserPreferences {
   language: AppLanguage;
   theme: AppTheme;
@@ -321,6 +323,7 @@ export interface UserPreferences {
   reciterId: string;
   dataSaverMode: boolean;
   liteMode?: 'auto' | 'on' | 'off';
+  screenOrientation?: ScreenOrientationMode;
   dailyTargetLabel: string;
   reminderTime: string;
   reminderEnabled: boolean;
